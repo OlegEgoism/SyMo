@@ -68,6 +68,7 @@ sudo apt install git python3-venv python3-dev python3-gi python3-gi-cairo gir1.2
 
 ```bash
 python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -c constraints.txt --upgrade pip
 .venv/bin/pip install -r requirements-build.txt
 ```
 
@@ -135,6 +136,7 @@ sudo apt install python3-venv python3-dev python3-gi python3-gi-cairo gir1.2-gtk
 
 ```bash
 python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -c constraints.txt --upgrade pip
 .venv/bin/pip install -r requirements.txt
 ```
 

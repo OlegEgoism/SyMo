@@ -27,6 +27,7 @@ jobs:
       - name: Окружение Python
         run: |
           /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install -c constraints.txt --upgrade pip
           .venv/bin/pip install -r requirements-dev.txt
 
       - name: pyflakes
