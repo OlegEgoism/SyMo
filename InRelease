@@ -1,0 +1,21 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: SyMo
+Label: SyMo
+Suite: stable
+Description: SyMo system monitor
+Date: Fri, 04 Dec 2026 22:38:36 +0000
+MD5Sum:
+ e718d43a227accbb203cec2a063add1b 1554 Packages
+ 1a5ea01bb0a1357f6bf6e27f4b77c21c 684 Packages.gz
+SHA256:
+ 23905d6082c72de7454bcfb146e52a84f88499d344a2cc9ff2e97ba901a1b3e1 1554 Packages
+ 9c240f8950b9283fec5ecf58486ef7f63fbc3b847b466d77b3bc931cde4a2dda 684 Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYIAB0WIQTs0cTUDPByzssOJCleyeiIte9SugUCaxNA7AAKCRBeyeiIte9S
+uutRAP4tBUwbVC3wwsXFPJbjIAFeYpwtXG0RhR9HnEMFjFnXFQEAgWU1hDubTaCE
+N3CLt8mAAkmiQeaOk3s3bVevLRvyYQY=
+=2v4e
+-----END PGP SIGNATURE-----
