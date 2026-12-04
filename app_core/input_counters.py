@@ -32,7 +32,7 @@ class InputCounters:
         """Глобальный хук клавиатуры или мыши работает, только пока его счётчик показан в меню."""
         for kind in KINDS:
             attr = f'{kind}_listener'
-            wanted = self.available and settings.get(f'{kind}_clicks', True)
+            wanted = self.available and bool(settings.get(f'{kind}_clicks'))
             listener = getattr(self, attr)
             if wanted and listener is None:
                 setattr(self, attr, self._start(kind))

@@ -2,3 +2,5 @@
 -r requirements.txt
 pytest==8.4.2
 pyflakes==3.4.0
+# shellcheck в .venv/bin: та же версия локально и в CI, без sudo.
+shellcheck-py==0.11.0.1

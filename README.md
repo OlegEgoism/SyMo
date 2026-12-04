@@ -160,6 +160,7 @@ The icon appears in the tray and the log goes to the terminal. Stop it with `Ctr
 ## Configuration
 
 - **Start on login and updates:** *Settings* → *Display* → *Startup*. If SyMo is already running, starting it again from the app menu opens the settings.
+- **Key press counter** is off by default: tick *Key presses* in *Settings* → *Display* → *Menu item order*. SyMo counts presses only and never records which keys. It works in an X11 session; on Wayland the key and click counters are unavailable.
 - **Telegram / Discord:** *Settings* → *Notifications*: bot token and chat ID, or webhook URL.
 - **Alerts:** *Settings* → *Notifications* → *Alerts*: temperature, RAM and disk thresholds (0 turns one off).
 - The `/screenshot` command needs these tools:
@@ -211,6 +212,7 @@ Tests and checks (CI runs the same on every push):
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests
 .venv/bin/python -m pyflakes app.py app_core notifications tests
+.venv/bin/shellcheck -S warning *.sh
 ```
 
 Translations live in `app_core/language.py`; a test checks that every language has the same

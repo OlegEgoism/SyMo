@@ -92,6 +92,22 @@ def _load_app_indicator():
 
 AppInd = _load_app_indicator()
 
+_APP_INDICATOR_LOG_DOMAIN = "libayatana-appindicator"
+
+
+def _route_app_indicator_warnings() -> None:
+    """libayatana-appindicator при каждом запуске пишет в терминал, что устарела.
+
+    Замена, libayatana-appindicator-glib, есть только в Ubuntu 25.04+ и строит меню
+    из GMenu вместо Gtk.Menu, поэтому SyMo остаётся на прежней библиотеке. Это одно
+    сообщение отбрасывается, остальные предупреждения библиотеки идут в лог SyMo.
+    """
+    def handler(domain, _level, message, *_data):
+        if "is deprecated" not in (message or ""):
+            logger.warning("%s: %s", domain, message)
+
+    GLib.log_set_handler(_APP_INDICATOR_LOG_DOMAIN, GLib.LogLevelFlags.LEVEL_WARNING, handler)
+
 
 def _add_unix_signal_handler(signum: int, handler) -> None:
     """GLib 2.80+ перенёс unix_signal_add в GLibUnix.signal_add, а старые версии
@@ -123,6 +139,7 @@ class SystemTrayApp:
                                                     self._on_update_found)
         self.available_update: Optional[str] = self.update_checker.known_update()
 
+        _route_app_indicator_warnings()
         self.indicator = AppInd.Indicator.new(APP_ID, ICON_FALLBACK, AppInd.IndicatorCategory.SYSTEM_SERVICES)
         self._meter_icon = MeterIcon()
         self._set_indicator_icon()

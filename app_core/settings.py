@@ -178,7 +178,9 @@ def normalize_menu_order(order: Optional[Iterable[str]]) -> list[str]:
 def default_settings() -> Dict[str, Any]:
     settings: Dict[str, Any] = {
         'cpu': True, 'ram': True, 'swap': True, 'disk': True, 'net': True, 'uptime': True,
-        'tray_cpu': True, 'tray_ram': True, 'keyboard_clicks': True, 'mouse_clicks': True,
+        # Счётчик клавиш ставит глобальный хук клавиатуры, поэтому включается только
+        # вручную. У тех, кто уже пользуется SyMo, значение записано в файле и сохраняется.
+        'tray_cpu': True, 'tray_ram': True, 'keyboard_clicks': False, 'mouse_clicks': True,
         'language': None, 'logging_enabled': True, 'show_graph_zoom_controls': True,
         'show_power_off': True, 'show_reboot': True, 'show_lock': True, 'show_timer': True,
         'max_log_mb': 5, 'ping_network': True, 'show_system_info': True,

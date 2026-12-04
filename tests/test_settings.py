@@ -63,3 +63,17 @@ def test_format_uptime_plurals():
         assert format_uptime("2:03:04") == "2:03:04"
     finally:
         localization.set_language("en")
+
+
+def test_keyboard_counter_is_opt_in(monkeypatch):
+    from app_core.input_counters import InputCounters
+    assert normalize_settings({})["keyboard_clicks"] is False
+    # Кто уже включил счётчик, тот его и сохраняет.
+    assert normalize_settings({"keyboard_clicks": True})["keyboard_clicks"] is True
+
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    started = []
+    monkeypatch.setattr(InputCounters, "_start", lambda self, kind: started.append(kind) or object())
+    counters = InputCounters()
+    counters.sync(normalize_settings({}))
+    assert started == ["mouse"] and counters.keyboard_listener is None
