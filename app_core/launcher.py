@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import IO, Any, Dict, Optional
 
-from gi.repository import Gio, Gtk
+from gi.repository import Gio, GLib, Gtk
 
 from .app import APP_INDICATOR_PACKAGE, AppInd, SystemTrayApp
 from .constants import APP_NAME, APP_VERSION, DBUS_NAME, SETTINGS_FILE
@@ -42,15 +42,45 @@ def _acquire_single_instance_lock() -> Optional[IO[str]]:
     return lock_file
 
 
-def _report_missing_app_indicator() -> None:
+def _show_startup_error(message_key: str, *args: object) -> None:
+    """Окно ошибки до появления значка: без него пользователь не узнает, почему SyMo не запустился."""
+    # Язык ещё не выбран: значок не создан и настройки не прочитаны.
     set_language(load_settings(SETTINGS_FILE).get('language') or detect_system_language())
-    command = f"sudo apt install {APP_INDICATOR_PACKAGE}"
-    logger.error("Не найдена библиотека AppIndicator. Установите: %s", command)
     dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
-                               text=tr('appindicator_missing').format(command))
+                               text=tr(message_key).format(*args))
     dialog.set_title(APP_NAME)
     dialog.run()
     dialog.destroy()
+
+
+def _report_missing_app_indicator() -> None:
+    command = f"sudo apt install {APP_INDICATOR_PACKAGE}"
+    logger.error("Не найдена библиотека AppIndicator. Установите: %s", command)
+    _show_startup_error('appindicator_missing', command)
+
+
+# Так отвечает SyMo до 1.3: он занимает имя на шине, но не принимает команды Gtk.Application.
+_OLD_INSTANCE_ERRORS = frozenset({
+    "org.freedesktop.DBus.Error.UnknownMethod",
+    "org.freedesktop.DBus.Error.UnknownObject",
+    "org.freedesktop.DBus.Error.UnknownInterface",
+})
+
+
+def _register(application: Gtk.Application) -> bool:
+    """Зарегистрироваться на шине до run(): иначе при ошибке Gtk.Application.run() только
+    пишет «Failed to register» в терминал и SyMo молча не запускается."""
+    try:
+        application.register(None)
+        return True
+    except GLib.Error as e:
+        if Gio.DBusError.get_remote_error(e) in _OLD_INSTANCE_ERRORS:
+            logger.error("Работает %s старой версии: %s", APP_NAME, e.message)
+            _show_startup_error('old_version_running')
+        else:
+            logger.error("Не удалось зарегистрировать %s на шине D-Bus: %s", APP_NAME, e.message)
+            _show_startup_error('startup_failed', e.message)
+        return False
 
 
 def main() -> None:
@@ -97,6 +127,8 @@ def main() -> None:
 
     application.connect("startup", on_startup)
     application.connect("activate", on_activate)
+    if not _register(application):
+        raise SystemExit(1)
     status = application.run([sys.argv[0]])
     if state.get('lock'):
         state['lock'].close()
