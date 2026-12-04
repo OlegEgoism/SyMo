@@ -28,6 +28,7 @@ from .constants import (
     POLL_INTERVAL_MAX_SEC,
     POLL_INTERVAL_MIN_SEC,
 )
+from .input_counters import InputCounters, is_wayland_session
 from .localization import tr
 from .settings import (
     atomic_write_json,
@@ -236,7 +237,11 @@ class SettingsDialog(Gtk.Dialog):
         current_order = normalize_menu_order(self.visibility_settings.get('menu_order'))
         for key in current_order:
             label_key = display_map.get(key, key)
-            self.menu_order_store.append([bool(self.visibility_settings.get(key, True)), tr(label_key).strip(), key])
+            label = tr(label_key).strip()
+            # Подпись как в самом меню: на Wayland счётчики не работают.
+            if key in ('keyboard_clicks', 'mouse_clicks') and is_wayland_session():
+                label = InputCounters.unavailable_text(label_key)
+            self.menu_order_store.append([bool(self.visibility_settings.get(key, True)), label, key])
 
         self.menu_order_view = Gtk.TreeView(model=self.menu_order_store)
         self.menu_order_view.set_headers_visible(False)

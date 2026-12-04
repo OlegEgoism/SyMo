@@ -115,8 +115,8 @@ _CALLBACK_DATA_RE = re.compile(r"[a-z_]{1,32}")
 Buttons = list[list[tuple[str, str]]]
 
 
-def _graph_command_labels() -> list[tuple[str, str]]:
-    return [
+def _graph_command_labels(input_counters: bool = True) -> list[tuple[str, str]]:
+    labels = [
         ('cpu_graph', tr('cpu')),
         ('temp_graph', f"{tr('cpu')}, {tr('temperature_label')}"),
         ('ram_graph', tr('ram')),
@@ -128,6 +128,9 @@ def _graph_command_labels() -> list[tuple[str, str]]:
         ('battery_graph', tr('battery_label')),
         ('gpu_graph', tr('gpu_label')),
     ]
+    if not input_counters:
+        labels = [(name, label) for name, label in labels if name not in ('keyboard_graph', 'mouse_graph')]
+    return labels
 
 
 def _inline_keyboard(buttons: Buttons) -> str:
@@ -301,8 +304,14 @@ class TelegramNotifier:
             commands += [('poweroff', tr('power_off')), ('reboot', tr('reboot')),
                          ('cancel', tr('cancel_action_button'))]
         commands += [('lock', tr('lock')), ('help', tr('bot_cmd_help'))]
-        commands += [(name, tr('graph_caption').format(label)) for name, label in _graph_command_labels()]
+        commands += [(name, tr('graph_caption').format(label))
+                     for name, label in _graph_command_labels(self._input_counters_available())]
         return [{'command': name, 'description': description[:256]} for name, description in commands]
+
+    def _input_counters_available(self) -> bool:
+        """На Wayland счётчики клавиш и кликов не работают, и их графики всегда пусты."""
+        counters = getattr(self.app_ref, "input_counters", None)
+        return counters is None or counters.available
 
     def publish_commands(self) -> bool:
         """Показать команды в меню «/» Telegram на текущем языке SyMo."""
@@ -856,9 +865,9 @@ class TelegramNotifier:
         self.power_control_ref.run_action(Action.LOCK, notify_remote=self.send_message_async)
         return False
 
-    @staticmethod
-    def _help_text() -> str:
-        graphs = "".join(f"\n/{name} - {label}" for name, label in _graph_command_labels())
+    def _help_text(self) -> str:
+        graphs = "".join(f"\n/{name} - {label}"
+                         for name, label in _graph_command_labels(self._input_counters_available()))
         return f"{tr('bot_help_message')}\n\n📊 {tr('graph_commands_title')}:{graphs}"
 
     def _send_system_status(self, reply: Callable[..., None]) -> None:

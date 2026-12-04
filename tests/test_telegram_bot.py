@@ -167,4 +167,12 @@ def test_command_menu_follows_permissions(bot):
     names = [c["command"] for c in bot.bot_commands()]
     assert {"poweroff", "reboot", "cancel", "screenshot", "status", "help"} <= set(names)
     assert all(len(c["description"]) <= 256 for c in bot.bot_commands())
-    assert "/gpu_graph" in bot._help_text()
+    assert "/gpu_graph" in bot._help_text() and "/keyboard_graph" in bot._help_text()
+
+
+def test_input_graphs_hidden_without_counters(bot):
+    # На Wayland счётчиков нет: их графики всегда пусты, предлагать их незачем.
+    bot.set_app_context(types.SimpleNamespace(input_counters=types.SimpleNamespace(available=False)))
+    names = [c["command"] for c in bot.bot_commands()]
+    assert "keyboard_graph" not in names and "mouse_graph" not in names and "cpu_graph" in names
+    assert "/mouse_graph" not in bot._help_text() and "/cpu_graph" in bot._help_text()
