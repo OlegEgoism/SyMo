@@ -1,0 +1,38 @@
+Package: symo
+Version: 1.4.0
+Architecture: arm64
+Maintainer: OlegEgoism <olegpustovalov220@gmail.com>
+Installed-Size: 44072
+Depends: libc6 (>= 2.35), gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1
+Recommends: gnome-shell-extension-appindicator, gir1.2-secret-1, gnome-screenshot
+Filename: ./symo_1.4.0_arm64.deb
+Size: 12063360
+MD5sum: 6876262f68c4ec44e4fca2e175d8a602
+SHA1: 8f5e13eee8b7866619bf79ee6ec7233a86bc41e5
+SHA256: e2d5ea2fd903025d5a774a1680eccc9478ed54bde711aa22be92ec39daa257fa
+Section: utils
+Priority: optional
+Homepage: https://github.com/OlegEgoism/SyMo
+Description: Lightweight system monitor for the tray
+ SyMo shows CPU, RAM, swap, disk and network usage in the tray, with graphs,
+ power actions, a shutdown timer and Telegram/Discord notifications.
+
+Package: symo
+Version: 1.4.0
+Architecture: amd64
+Maintainer: OlegEgoism <olegpustovalov220@gmail.com>
+Installed-Size: 45508
+Depends: libc6 (>= 2.35), gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1
+Recommends: gnome-shell-extension-appindicator, gir1.2-secret-1, gnome-screenshot
+Filename: ./symo_1.4.0_amd64.deb
+Size: 12494218
+MD5sum: 6f103712350b76aa9e8bc9ccce946aaf
+SHA1: b8e28f829ab767c3c5eaadabf5bdff4a04e1657b
+SHA256: c68221c6485878c04979b1fc646da59fb93b552ed825157cec75744ea8b97796
+Section: utils
+Priority: optional
+Homepage: https://github.com/OlegEgoism/SyMo
+Description: Lightweight system monitor for the tray
+ SyMo shows CPU, RAM, swap, disk and network usage in the tray, with graphs,
+ power actions, a shutdown timer and Telegram/Discord notifications.
+
