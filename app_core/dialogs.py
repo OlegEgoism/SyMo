@@ -19,23 +19,24 @@ from .constants import (
     TELEGRAM_CONFIG_FILE,
     DISCORD_CONFIG_FILE,
     GRAPH_HISTORY_MINUTES_DEFAULT,
-    GRAPH_HISTORY_MINUTES_MIN,
-    GRAPH_HISTORY_MINUTES_MAX,
+    GRAPH_HISTORY_PRESETS,
     GRAPH_LINE_COLOR_FALLBACK,
     LOG_MAX_MB_MAX,
     LOG_MAX_MB_MIN,
     POLL_INTERVAL_DEFAULT_SEC,
     POLL_INTERVAL_MAX_SEC,
     POLL_INTERVAL_MIN_SEC,
+    METRIC_MENU_KEYS,
 )
 from .input_counters import InputCounters, is_wayland_session
-from .localization import tr
+from .localization import format_duration, tr
 from .settings import (
     atomic_write_json,
     default_settings,
     normalize_menu_order,
     normalize_settings,
     read_json,
+    sanitize_graph_history_minutes,
     sanitize_poll_interval,
 )
 from .system_usage import list_disk_mounts
@@ -45,16 +46,66 @@ from notifications.telegram import is_valid_chat_id
 
 logger = logging.getLogger(__name__)
 
-MENU_ORDER_ENABLED_COLUMN = 0
-MENU_ORDER_LABEL_COLUMN = 1
-MENU_ORDER_KEY_COLUMN = 2
+# Пункт меню → ключ перевода его подписи на вкладке «Меню».
+MENU_LABEL_KEYS = {
+    'cpu': 'cpu_info', 'ram': 'ram_loading', 'swap': 'swap_loading', 'disk': 'disk_loading', 'net': 'lan_speed',
+    'keyboard_clicks': 'keyboard_clicks', 'mouse_clicks': 'mouse_clicks', 'uptime': 'uptime_label',
+    'battery': 'battery_label', 'gpu': 'gpu_label', 'show_overview': 'overview', 'show_power_off': 'power_off',
+    'show_reboot': 'reboot', 'show_lock': 'lock', 'show_timer': 'scheduler', 'ping_network': 'ping_network',
+    'show_system_info': 'system_info',
+}
+
+
+class _OrderList(Gtk.Box):
+    """Пункты меню одной группы: флажок «показывать» и кнопки ▲▼ вместо перетаскивания,
+    о котором никто не догадывался."""
+
+    def __init__(self, items: list[tuple[str, str, bool]]) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._items = [list(item) for item in items]
+        self._rebuild()
+
+    def keys(self) -> list[str]:
+        return [key for key, _label, _shown in self._items]
+
+    def visibility(self) -> Dict[str, bool]:
+        return {key: bool(shown) for key, _label, shown in self._items}
+
+    def move(self, index: int, step: int) -> None:
+        target = index + step
+        if 0 <= target < len(self._items):
+            self._items[index], self._items[target] = self._items[target], self._items[index]
+            self._rebuild()
+
+    def _rebuild(self) -> None:
+        for child in self.get_children():
+            child.destroy()
+        last = len(self._items) - 1
+        for index, (_key, label, shown) in enumerate(self._items):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            check = Gtk.CheckButton(label=label)
+            check.set_active(shown)
+            check.connect("toggled", lambda button, i=index: self._items[i].__setitem__(2, button.get_active()))
+            row.pack_start(check, True, True, 0)
+            # pack_end кладёт справа налево: сначала ▼, потом ▲.
+            for symbol, tooltip_key, step, allowed in (("▼", 'move_down', 1, index < last),
+                                                       ("▲", 'move_up', -1, index > 0)):
+                button = Gtk.Button(label=symbol)
+                button.set_relief(Gtk.ReliefStyle.NONE)
+                button.set_tooltip_text(tr(tooltip_key))
+                button.set_sensitive(allowed)
+                button.connect("clicked", lambda _button, i=index, s=step: self.move(i, s))
+                row.pack_end(button, False, False, 0)
+            self.add(row)
+        self.show_all()
 
 
 class SettingsDialog(Gtk.Dialog):
     _css_installed = False
 
     def __init__(self, parent: Optional[Gtk.Widget], visibility: Dict,
-                 on_replace_settings: Optional[Callable[[Dict, str], None]] = None):
+                 on_replace_settings: Optional[Callable[[Dict, str], None]] = None,
+                 pause_telegram_bot: Optional[Callable[[], None]] = None):
         super().__init__(title=tr('settings_label'),
                          transient_for=parent if (parent and parent.get_mapped()) else None,
                          flags=0)
@@ -67,6 +118,12 @@ class SettingsDialog(Gtk.Dialog):
         self.visibility_settings = visibility
         # Сброс и импорт заменяют все настройки сразу, минуя «Применить».
         self._on_replace_settings = on_replace_settings
+        # «Подключить бота» ждёт сообщение боту; работающий бот SyMo забрал бы его себе.
+        self._pause_telegram_bot = pause_telegram_bot
+        self._connect_stop: Optional[threading.Event] = None
+        self._connect_dialog: Optional[Gtk.Dialog] = None
+        self._destroyed = False
+        self.connect("destroy", self._on_destroy)
 
         box = self.get_content_area()
         box.set_border_width(10)
@@ -93,17 +150,17 @@ class SettingsDialog(Gtk.Dialog):
             return scroller, page
 
         general_scroller, general_content = build_page()
+        menu_scroller, menu_content = build_page()
         interval_scroller, interval_content = build_page()
         notification_scroller, notification_content = build_page()
-        logging_scroller, logging_content = build_page()
         graphs_scroller, graphs_content = build_page()
-        license_scroller, license_content = build_page()
+        advanced_scroller, advanced_content = build_page()
         stack.add_titled(general_scroller, "display", tr('display_tab'))
+        stack.add_titled(menu_scroller, "menu", tr('menu_tab'))
         stack.add_titled(interval_scroller, "poll_interval", tr('poll_interval_tab'))
         stack.add_titled(notification_scroller, "notify", tr('notification_section'))
-        stack.add_titled(logging_scroller, "logging", tr('logging_tab'))
         stack.add_titled(graphs_scroller, "graphs", tr('graphs_tab'))
-        stack.add_titled(license_scroller, "license", tr('license_tab'))
+        stack.add_titled(advanced_scroller, "advanced", tr('advanced_tab'))
 
         def card(title: str) -> Gtk.Box:
             frame = Gtk.Frame(label=title)
@@ -138,8 +195,9 @@ class SettingsDialog(Gtk.Dialog):
         tray_icon_box.pack_start(self.tray_icon_combo, False, False, 0)
         visibility_content.add(tray_icon_box)
 
+        # «Дополнительно»: диск и хост для пинга, журнал, затем сброс/экспорт/импорт.
         metrics_card, metrics_content = card(tr('metrics_section'))
-        general_content.add(metrics_card)
+        advanced_content.add(metrics_card)
 
         def labeled_row(content: Gtk.Box, label_text: str, widget: Gtk.Widget, width_chars: int = 28) -> None:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -167,7 +225,6 @@ class SettingsDialog(Gtk.Dialog):
         labeled_row(metrics_content, tr('ping_host_label'), self.ping_host_entry)
 
         manage_card, manage_content = card(tr('settings_manage_section'))
-        general_content.add(manage_card)
         manage_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         for label_key, handler in (('settings_reset', self._reset_settings),
                                    ('settings_export', self._export_settings),
@@ -210,78 +267,33 @@ class SettingsDialog(Gtk.Dialog):
         self.disk_interval_spin = add_interval_row(tr('disk_loading'), 'disk_interval_sec')
         self.swap_interval_spin = add_interval_row(tr('swap_loading'), 'swap_interval_sec')
 
-        order_card, order_content = card(tr('menu_order_title'))
-        general_content.add(order_card)
+        menu_hint = Gtk.Label(label=tr('menu_tab_hint'))
+        menu_hint.set_xalign(0)
+        menu_hint.set_line_wrap(True)
+        menu_content.add(menu_hint)
 
-        self.menu_order_store = Gtk.ListStore(bool, str, str)
+        def order_items(keys: list[str]) -> list[tuple[str, str, bool]]:
+            items = []
+            for key in keys:
+                label_key = MENU_LABEL_KEYS[key]
+                label = tr(label_key).strip()
+                # Подпись как в самом меню: на Wayland счётчики не работают.
+                if key in ('keyboard_clicks', 'mouse_clicks') and is_wayland_session():
+                    label = InputCounters.unavailable_text(label_key)
+                items.append((key, label, bool(self.visibility_settings.get(key, True))))
+            return items
 
-        order_labels = [
-            ('cpu_info', 'cpu'),
-            ('ram_loading', 'ram'),
-            ('swap_loading', 'swap'),
-            ('disk_loading', 'disk'),
-            ('lan_speed', 'net'),
-            ('keyboard_clicks', 'keyboard_clicks'),
-            ('mouse_clicks', 'mouse_clicks'),
-            ('uptime_label', 'uptime'),
-            ('battery_label', 'battery'),
-            ('gpu_label', 'gpu'),
-            ('power_off', 'show_power_off'),
-            ('reboot', 'show_reboot'),
-            ('lock', 'show_lock'),
-            ('scheduler', 'show_timer'),
-            ('ping_network', 'ping_network'),
-            ('system_info', 'show_system_info'),
-        ]
-
-        display_map = {key: label_key for label_key, key in order_labels}
         current_order = normalize_menu_order(self.visibility_settings.get('menu_order'))
-        for key in current_order:
-            label_key = display_map.get(key, key)
-            label = tr(label_key).strip()
-            # Подпись как в самом меню: на Wayland счётчики не работают.
-            if key in ('keyboard_clicks', 'mouse_clicks') and is_wayland_session():
-                label = InputCounters.unavailable_text(label_key)
-            self.menu_order_store.append([bool(self.visibility_settings.get(key, True)), label, key])
-
-        self.menu_order_view = Gtk.TreeView(model=self.menu_order_store)
-        self.menu_order_view.set_headers_visible(False)
-        self.menu_order_view.set_reorderable(True)
-
-        toggle_renderer = Gtk.CellRendererToggle()
-        toggle_renderer.set_activatable(True)
-        toggle_renderer.connect('toggled', self._on_menu_item_toggled)
-        toggle_column = Gtk.TreeViewColumn('', toggle_renderer, active=MENU_ORDER_ENABLED_COLUMN)
-        self.menu_order_view.append_column(toggle_column)
-
-        renderer = Gtk.CellRendererText()
-        column = Gtk.TreeViewColumn('', renderer, text=MENU_ORDER_LABEL_COLUMN)
-        self.menu_order_view.append_column(column)
-
-        order_scroll = Gtk.ScrolledWindow()
-        order_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        order_scroll.set_min_content_height(330)
-        order_scroll.set_shadow_type(Gtk.ShadowType.IN)
-        order_scroll.add(self.menu_order_view)
-        order_content.add(order_scroll)
-
-        license_card, license_card_content = card(tr('license_tab'))
-        license_content.add(license_card)
-
-        license_link_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        license_link_box.set_halign(Gtk.Align.START)
-        link = Gtk.LinkButton(uri="https://github.com/OlegEgoism/SyMo", label="SyMo Ⓡ")
-        license_link_box.pack_start(link, False, False, 0)
-        license_card_content.add(license_link_box)
-
-        license_info = Gtk.Label(label=tr('license_info'))
-        license_info.set_xalign(0)
-        license_info.set_line_wrap(True)
-        license_info.set_selectable(True)
-        license_card_content.add(license_info)
+        self.metrics_order = _OrderList(order_items([key for key in current_order if key in METRIC_MENU_KEYS]))
+        self.actions_order = _OrderList(order_items([key for key in current_order if key not in METRIC_MENU_KEYS]))
+        for title_key, order_list in (('menu_metrics_group', self.metrics_order),
+                                      ('menu_actions_group', self.actions_order)):
+            group_card, group_content = card(tr(title_key))
+            group_content.add(order_list)
+            menu_content.add(group_card)
 
         logging_card, logging_card_content = card(tr('logging_tab'))
-        logging_content.add(logging_card)
+        advanced_content.add(logging_card)
 
         logging_box = Gtk.Box(spacing=6)
         logging_box.set_margin_bottom(2)
@@ -311,6 +323,7 @@ class SettingsDialog(Gtk.Dialog):
         self.log_interval_spin.set_value(int(self.visibility_settings.get('log_interval_sec', LOG_INTERVAL_DEFAULT_SEC)))
         self.log_interval_spin.set_width_chars(8)
         labeled_row(logging_card_content, tr('log_interval_label'), self.log_interval_spin)
+        advanced_content.add(manage_card)
 
         graphs_card, graphs_card_content = card(tr('graphs_tab'))
         graphs_content.add(graphs_card)
@@ -320,29 +333,13 @@ class SettingsDialog(Gtk.Dialog):
         self.show_zoom_controls_check.set_margin_bottom(2)
         graphs_card_content.add(self.show_zoom_controls_check)
 
-        graph_history_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        graph_history_label = Gtk.Label(label=tr('graph_history_minutes'))
-        graph_history_label.set_xalign(0)
-        graph_history_label.set_width_chars(28)
-        graph_history_hint = tr('graph_history_hint').format(
-            GRAPH_HISTORY_MINUTES_MIN,
-            GRAPH_HISTORY_MINUTES_MAX,
-            GRAPH_HISTORY_MINUTES_MAX // 60,
-        )
-        graph_history_label.set_tooltip_text(graph_history_hint)
-        self.graph_history_spin = Gtk.SpinButton.new_with_range(
-            GRAPH_HISTORY_MINUTES_MIN,
-            GRAPH_HISTORY_MINUTES_MAX,
-            1,
-        )
-        self.graph_history_spin.set_value(
-            int(self.visibility_settings.get('graph_history_minutes', GRAPH_HISTORY_MINUTES_DEFAULT))
-        )
-        self.graph_history_spin.set_width_chars(8)
-        self.graph_history_spin.set_tooltip_text(graph_history_hint)
-        graph_history_box.pack_start(graph_history_label, False, False, 0)
-        graph_history_box.pack_start(self.graph_history_spin, False, False, 0)
-        graphs_card_content.add(graph_history_box)
+        # Готовые варианты; значение не из списка (из старых версий) остаётся выбранным.
+        self.graph_history_combo = Gtk.ComboBoxText()
+        current_history = sanitize_graph_history_minutes(self.visibility_settings.get('graph_history_minutes'))
+        for minutes in sorted({*GRAPH_HISTORY_PRESETS, current_history}):
+            self.graph_history_combo.append(str(minutes), format_duration(minutes))
+        self.graph_history_combo.set_active_id(str(current_history))
+        labeled_row(graphs_card_content, tr('graph_history_label'), self.graph_history_combo)
 
         graph_colors_card, graph_colors_content = card(tr('graph_colors_title'))
         graphs_content.add(graph_colors_card)
@@ -390,6 +387,10 @@ class SettingsDialog(Gtk.Dialog):
         self.telegram_test_button.set_halign(Gtk.Align.END)
         self.telegram_test_button.connect("clicked", self.test_telegram)
         telegram_box.pack_end(self.telegram_test_button, False, False, 0)
+        self.telegram_connect_button = Gtk.Button(label=tr('telegram_connect'))
+        self.telegram_connect_button.set_tooltip_text(tr('telegram_connect_hint'))
+        self.telegram_connect_button.connect("clicked", self.connect_telegram)
+        telegram_box.pack_end(self.telegram_connect_button, False, False, 0)
         telegram_content.add(telegram_box)
 
         token_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -427,14 +428,7 @@ class SettingsDialog(Gtk.Dialog):
         telegram_content.add(chat_id_box)
 
         interval_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        interval_label = Gtk.Label(label=tr('time_send'))
-        interval_label.set_xalign(0)
-        interval_label.set_width_chars(20)
-        self.interval_spin = Gtk.SpinButton.new_with_range(10, 86400, 1)
-        self.interval_spin.set_value(3600)
-        self.interval_spin.set_width_chars(8)
-        interval_box.pack_start(interval_label, False, False, 0)
-        interval_box.pack_start(self.interval_spin, False, False, 0)
+        self.telegram_send_status_check, self.interval_spin = self._status_interval_row(interval_box)
         interval_box.set_margin_top(1)
         interval_box.set_margin_bottom(6)
         telegram_content.add(interval_box)
@@ -465,14 +459,17 @@ class SettingsDialog(Gtk.Dialog):
         self.allowed_users_entry.set_tooltip_text(allowed_users_hint)
         allowed_users_box.pack_start(allowed_users_label, False, False, 0)
         allowed_users_box.pack_start(self.allowed_users_entry, True, True, 0)
-        allowed_users_box.set_margin_bottom(4)
-        telegram_content.add(allowed_users_box)
+        allowed_users_box.set_margin_top(6)
 
         self.allow_remote_power_check = Gtk.CheckButton(label=tr('telegram_allow_power'))
         self.allow_remote_screenshot_check = Gtk.CheckButton(label=tr('telegram_allow_screenshot'))
-        self.allow_remote_screenshot_check.set_margin_bottom(8)
         telegram_content.add(self.allow_remote_power_check)
         telegram_content.add(self.allow_remote_screenshot_check)
+        # Разрешённые ID нужны только в группах: в личном чате команды выполняет его владелец.
+        self.groups_expander = Gtk.Expander(label=tr('telegram_groups_section'))
+        self.groups_expander.add(allowed_users_box)
+        self.groups_expander.set_margin_bottom(8)
+        telegram_content.add(self.groups_expander)
 
         discord_card, discord_content = card("Discord")
         notification_content.add(discord_card)
@@ -505,14 +502,7 @@ class SettingsDialog(Gtk.Dialog):
         discord_content.add(webhook_box)
 
         discord_interval_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        discord_interval_label = Gtk.Label(label=tr('time_send'))
-        discord_interval_label.set_xalign(0)
-        discord_interval_label.set_width_chars(20)
-        self.discord_interval_spin = Gtk.SpinButton.new_with_range(10, 86400, 1)
-        self.discord_interval_spin.set_value(3600)
-        self.discord_interval_spin.set_width_chars(8)
-        discord_interval_box.pack_start(discord_interval_label, False, False, 0)
-        discord_interval_box.pack_start(self.discord_interval_spin, False, False, 0)
+        self.discord_send_status_check, self.discord_interval_spin = self._status_interval_row(discord_interval_box)
         discord_interval_box.set_margin_top(1)
         discord_interval_box.set_margin_bottom(8)
         discord_content.add(discord_interval_box)
@@ -558,13 +548,11 @@ class SettingsDialog(Gtk.Dialog):
             )
             SettingsDialog._css_installed = True
 
-    def _on_menu_item_toggled(self, _renderer, path: str):
-        tree_iter = self.menu_order_store.get_iter(path)
-        current = bool(self.menu_order_store.get_value(tree_iter, MENU_ORDER_ENABLED_COLUMN))
-        self.menu_order_store.set_value(tree_iter, MENU_ORDER_ENABLED_COLUMN, not current)
-
     def get_menu_order(self) -> list[str]:
-        return normalize_menu_order(row[MENU_ORDER_KEY_COLUMN] for row in self.menu_order_store)
+        return normalize_menu_order(self.metrics_order.keys() + self.actions_order.keys())
+
+    def get_graph_history_minutes(self) -> int:
+        return int(self.graph_history_combo.get_active_id() or GRAPH_HISTORY_MINUTES_DEFAULT)
 
     def poll_interval_spins(self) -> Dict[str, Gtk.SpinButton]:
         return {
@@ -578,7 +566,7 @@ class SettingsDialog(Gtk.Dialog):
         }
 
     def get_menu_visibility(self) -> Dict[str, bool]:
-        return {row[MENU_ORDER_KEY_COLUMN]: bool(row[MENU_ORDER_ENABLED_COLUMN]) for row in self.menu_order_store}
+        return {**self.metrics_order.visibility(), **self.actions_order.visibility()}
 
     def _prefill_configs(self):
         telegram = TelegramNotifier(autoload=False)
@@ -592,8 +580,10 @@ class SettingsDialog(Gtk.Dialog):
             self.interval_spin.set_value(telegram.notification_interval)
             self.screenshot_quality_combo.set_active_id(telegram.screenshot_quality)
             self.allowed_users_entry.set_text(", ".join(str(user_id) for user_id in telegram.allowed_user_ids))
+            self.groups_expander.set_expanded(bool(telegram.allowed_user_ids))
             self.allow_remote_power_check.set_active(telegram.allow_remote_power)
             self.allow_remote_screenshot_check.set_active(telegram.allow_remote_screenshot)
+            self.telegram_send_status_check.set_active(telegram.send_status)
 
         discord = DiscordNotifier(autoload=False)
         if read_json(DISCORD_CONFIG_FILE):
@@ -603,6 +593,95 @@ class SettingsDialog(Gtk.Dialog):
                 self.webhook_entry.set_placeholder_text(tr('secret_missing'))
             self.discord_enable_check.set_active(discord.enabled)
             self.discord_interval_spin.set_value(discord.notification_interval)
+            self.discord_send_status_check.set_active(discord.send_status)
+
+    def _on_destroy(self, *_args) -> None:
+        self._destroyed = True
+        if self._connect_stop is not None:
+            self._connect_stop.set()
+
+    def connect_telegram(self, button: Gtk.Button) -> None:
+        """Найти ID чата без сторонних ботов: пользователь нажимает «Запустить» у своего бота,
+        и SyMo берёт ID из этого сообщения."""
+        token = self.token_entry.get_text().strip()
+        if not token:
+            self._message(tr('error'), tr('telegram_connect_token_required'))
+            return
+        button.set_sensitive(False)
+        notifier = TelegramNotifier(autoload=False)
+        notifier.configure(token, "", False, 3600)
+        stop = threading.Event()
+        self._connect_stop = stop
+
+        def worker():
+            name = notifier.fetch_bot_name()
+            if name is None:
+                GLib.idle_add(self._connect_finished, button, None, None, stop, notifier.last_error)
+                return
+            GLib.idle_add(self._show_connect_wait, name, stop)
+            if self._pause_telegram_bot is not None:
+                self._pause_telegram_bot()
+            chat_id = notifier.wait_for_private_chat(stop)
+            if chat_id is not None:
+                notifier.chat_id = chat_id
+                notifier.send_message(tr('telegram_connected_message'), force=True)
+            GLib.idle_add(self._connect_finished, button, name, chat_id, stop, None)
+
+        threading.Thread(target=worker, name="telegram-connect", daemon=True).start()
+
+    def _show_connect_wait(self, name: str, stop: threading.Event) -> bool:
+        if self._destroyed or stop.is_set():
+            return False
+        dialog = Gtk.MessageDialog(transient_for=self, flags=0, message_type=Gtk.MessageType.INFO,
+                                   buttons=Gtk.ButtonsType.CANCEL, text=tr('telegram_connect_wait').format(name))
+        dialog.set_modal(True)
+        area = dialog.get_message_area()
+        area.add(Gtk.LinkButton(uri=f"https://t.me/{name}", label=tr('telegram_connect_open').format(name)))
+        spinner = Gtk.Spinner()
+        spinner.start()
+        area.add(spinner)
+
+        def on_response(d, _response):
+            stop.set()
+            if self._connect_dialog is d:
+                self._connect_dialog = None
+            d.destroy()
+
+        dialog.connect("response", on_response)
+        self._connect_dialog = dialog
+        dialog.show_all()
+        return False
+
+    def _connect_finished(self, button: Gtk.Button, name: Optional[str], chat_id: Optional[str],
+                          stop: threading.Event, error: Optional[str]) -> bool:
+        if self._destroyed:
+            return False
+        button.set_sensitive(True)
+        dialog, self._connect_dialog = self._connect_dialog, None
+        if dialog is not None:
+            dialog.destroy()
+        if name is None:
+            self._message(tr('error'), tr('telegram_connect_failed').format(error or "?"))
+        elif chat_id is not None:
+            self.chat_id_entry.set_text(chat_id)
+            self.telegram_enable_check.set_active(True)
+            self._message(tr('ok'), tr('telegram_connect_done').format(name))
+        elif not stop.is_set():
+            self._message(tr('error'), tr('telegram_connect_timeout'))
+        return False
+
+    @staticmethod
+    def _status_interval_row(box: Gtk.Box) -> tuple[Gtk.CheckButton, Gtk.SpinButton]:
+        """«Присылать состояние каждые … сек»: без флажка по каналу идут только оповещения."""
+        check = Gtk.CheckButton(label=tr('send_status_every'))
+        check.set_active(True)
+        spin = Gtk.SpinButton.new_with_range(10, 86400, 1)
+        spin.set_value(3600)
+        spin.set_width_chars(8)
+        check.connect("toggled", lambda button: spin.set_sensitive(button.get_active()))
+        box.pack_start(check, False, False, 0)
+        box.pack_start(spin, False, False, 0)
+        return check, spin
 
     # Служебное состояние (проверка обновлений) не переносится и не сбрасывается.
     _STATE_PREFIX = 'update_'

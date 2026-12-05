@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 from typing import Callable, Optional
 
 from gi.repository import GLib
@@ -18,6 +20,24 @@ logger = logging.getLogger(__name__)
 RELEASES_API_URL = "https://api.github.com/repos/OlegEgoism/SyMo/releases/latest"
 RELEASES_PAGE_URL = "https://github.com/OlegEgoism/SyMo/releases/latest"
 CHECK_INTERVAL_SEC = 24 * 3600
+# Пакет .deb ставит SyMo сюда; apt-репозиторий SyMo узнаётся по адресу в списке источников.
+PACKAGE_DIR = Path("/opt/symo")
+APT_SOURCES_DIR = Path("/etc/apt/sources.list.d")
+APT_REPO_HOST = "olegegoism.github.io/SyMo"
+
+
+def installed_from_apt_repo(executable: Optional[Path] = None, package_dir: Path = PACKAGE_DIR,
+                            sources_dir: Path = APT_SOURCES_DIR) -> bool:
+    """SyMo установлен пакетом, и его apt-репозиторий подключён: новая версия придёт
+    с обновлениями системы, скачивать её со страницы релизов не нужно."""
+    executable = Path(executable or sys.argv[0]).resolve()
+    if package_dir.resolve() not in executable.parents:
+        return False
+    try:
+        sources = [*sources_dir.glob("*.list"), *sources_dir.glob("*.sources")]
+        return any(APT_REPO_HOST in path.read_text(encoding="utf-8", errors="ignore") for path in sources)
+    except OSError:
+        return False
 # Первая проверка — не сразу при входе в систему, когда сеть часто ещё не поднялась.
 FIRST_CHECK_DELAY_SEC = 60
 _VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)")
@@ -94,6 +114,20 @@ class UpdateChecker:
             settings['update_last_check'] = now
             threading.Thread(target=lambda: GLib.idle_add(self._on_checked, fetch_latest_version(), previous),
                              name="update-check", daemon=True).start()
+
+    def check_now(self, report: Callable[[Optional[str]], None]) -> None:
+        """Проверка по кнопке «Проверить обновления»: даже если автопроверка выключена.
+        ``report`` получает найденную версию или None, если узнать её не удалось."""
+        previous = self._settings.get('update_last_check', 0.0)
+        self._settings['update_last_check'] = time.time()
+
+        def finish(version: Optional[str]) -> bool:
+            self._on_checked(version, previous)
+            report(version)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=lambda: GLib.idle_add(finish, fetch_latest_version()),
+                         name="update-check-now", daemon=True).start()
 
     def _on_checked(self, version: Optional[str], previous_check: float = 0.0) -> bool:
         settings = self._settings

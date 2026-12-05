@@ -25,6 +25,7 @@ from .constants import (
     LOG_MAX_MB_MAX,
     LOG_MAX_MB_MIN,
     MENU_ORDER_DEFAULT,
+    METRIC_MENU_KEYS,
     POLL_INTERVAL_DEFAULT_SEC,
     POLL_INTERVAL_MAX_SEC,
     POLL_INTERVAL_MIN_SEC,
@@ -166,7 +167,9 @@ def graph_line_color_rgb(settings: Dict[str, Any], key: str) -> tuple[float, flo
 
 
 def normalize_menu_order(order: Optional[Iterable[str]]) -> list[str]:
-    """Оставить только известные ключи без повторов и дописать недостающие."""
+    """Только известные ключи без повторов; показатели — перед действиями, как их делит
+    вкладка «Меню». Недостающий пункт (например, новый в этой версии) встаёт на своё
+    место по умолчанию, а не в конец."""
     try:
         keys = list(order or [])
     except TypeError:
@@ -176,10 +179,12 @@ def normalize_menu_order(order: Optional[Iterable[str]]) -> list[str]:
     for key in keys:
         if key in MENU_ORDER_DEFAULT and key not in unique:
             unique.append(key)
-    for key in MENU_ORDER_DEFAULT:
+    for index, key in enumerate(MENU_ORDER_DEFAULT):
         if key not in unique:
-            unique.append(key)
-    return unique
+            later = [unique.index(k) for k in MENU_ORDER_DEFAULT[index + 1:] if k in unique]
+            unique.insert(min(later, default=len(unique)), key)
+    return ([key for key in unique if key in METRIC_MENU_KEYS]
+            + [key for key in unique if key not in METRIC_MENU_KEYS])
 
 
 def default_settings() -> Dict[str, Any]:
@@ -190,7 +195,7 @@ def default_settings() -> Dict[str, Any]:
         'tray_cpu': True, 'tray_ram': True, 'keyboard_clicks': False, 'mouse_clicks': True,
         'language': None, 'logging_enabled': True, 'show_graph_zoom_controls': True,
         'show_power_off': True, 'show_reboot': True, 'show_lock': True, 'show_timer': True,
-        'max_log_mb': 5, 'ping_network': True, 'show_system_info': True,
+        'max_log_mb': 5, 'ping_network': True, 'show_system_info': True, 'show_overview': True,
         'graph_history_minutes': GRAPH_HISTORY_MINUTES_DEFAULT,
         'menu_order': MENU_ORDER_DEFAULT.copy(),
         'profiling_enabled': False,
@@ -202,6 +207,8 @@ def default_settings() -> Dict[str, Any]:
         'tray_icon': 'logo',
         'check_updates': True, 'update_last_check': 0.0, 'update_latest_version': '',
         'update_notified_version': '',
+        # Предупреждать при запуске, что в GNOME нет поддержки значков в трее.
+        'warn_missing_tray': True,
     }
     settings.update(ALERT_DEFAULTS)
     for key in POLL_INTERVAL_SETTING_KEYS:

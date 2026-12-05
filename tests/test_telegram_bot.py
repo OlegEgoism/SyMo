@@ -214,3 +214,62 @@ def test_polling_waits_until_old_updates_are_skipped(monkeypatch):
     notifier._bot_worker(stop)
     # Без сети пропуск старых обновлений повторяется; опрос начинается только после него.
     assert skips == [] and offsets == [8]
+
+
+def test_connect_finds_the_private_chat_and_ignores_groups(monkeypatch):
+    import requests
+
+    notifier = tg.TelegramNotifier(autoload=False)
+    notifier.configure("T", "", False, 60)
+    me = types.SimpleNamespace(status_code=200, json=lambda: {"ok": True, "result": {"username": "My_Bot"}})
+    batches = [
+        {"ok": True, "result": [{"update_id": 3}]},                                    # пропуск старых
+        {"ok": True, "result": [{"update_id": 4, "message": {"chat": {"id": -100, "type": "group"}}}]},
+        {"ok": True, "result": [{"update_id": 5, "message": {"chat": {"id": 42, "type": "private"}}}]},
+    ]
+    offsets = []
+
+    def get(url, params=None, timeout=None):
+        if url.endswith("/getMe"):
+            return me
+        offsets.append(params["offset"])
+        batch = batches.pop(0)
+        return types.SimpleNamespace(status_code=200, json=lambda: batch)
+
+    monkeypatch.setattr(requests, "get", get)
+    assert notifier.fetch_bot_name() == "My_Bot"
+    assert notifier.wait_for_private_chat(tg.threading.Event(), timeout=5) == "42"
+    # Сообщения до нажатия «Подключить» не учитываются: опрос начинается после последнего из них.
+    assert offsets == [-1, 4, 5]
+
+    monkeypatch.setattr(requests, "get", lambda url, params=None, timeout=None: types.SimpleNamespace(
+        status_code=401, json=lambda: {"ok": False, "description": "Unauthorized"}))
+    assert notifier.fetch_bot_name() is None and notifier.last_error == "HTTP 401: Unauthorized"
+
+
+def test_status_can_be_turned_off_keeping_alerts(tmp_path, monkeypatch):
+    from app_core.app import SystemTrayApp
+    from notifications import discord
+
+    monkeypatch.setattr(tg, "TELEGRAM_CONFIG_FILE", tmp_path / "tg.json")
+    monkeypatch.setattr(discord, "DISCORD_CONFIG_FILE", tmp_path / "dc.json")
+    assert tg.TelegramNotifier(autoload=False).save_config("T", "1", True, 60, send_status=False)
+    assert discord.DiscordNotifier(autoload=False).save_config("https://x/y", True, 60, False)
+    tel, disc = tg.TelegramNotifier(), discord.DiscordNotifier()
+    assert tel.send_status is False and disc.send_status is False
+    # Старые файлы без этого поля: состояние присылается, как раньше.
+    (tmp_path / "tg.json").write_text(json.dumps({"TELEGRAM_CHAT_ID": "1", "enabled": True}))
+    assert tg.TelegramNotifier().send_status is True
+
+    sent = []
+    app = types.SimpleNamespace(
+        telegram_notifier=tel, discord_notifier=disc,
+        last_telegram_notification_time=float("-inf"), last_discord_notification_time=float("-inf"),
+        telegram_dispatcher=types.SimpleNamespace(submit=sent.append),
+        discord_dispatcher=types.SimpleNamespace(submit=sent.append))
+    snapshot = types.SimpleNamespace(cpu_usage=1.0, cpu_temp=None, ram_used=1.0, ram_total=2.0, swap_used=0.0,
+                                     swap_total=0.0, disk_used=1.0, disk_total=2.0, net_recv=0.0, net_sent=0.0,
+                                     uptime="1:00:00", battery_percent=None, gpu_usage=None,
+                                     keyboard_clicks=None, mouse_clicks=None)
+    SystemTrayApp._send_periodic_notifications(app, snapshot)
+    assert sent == []

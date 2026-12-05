@@ -8,7 +8,7 @@ from .language import LANGUAGES
 SUPPORTED_LANGS = list(LANGUAGES)
 APP_ID = "SystemMonitor"
 APP_NAME = "SyMo"
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.4.0"
 # Имя на сессионной шине D-Bus: по нему расширение SyMo Launcher понимает,
 # что приложение уже запущено, и скрывает свою кнопку.
 DBUS_NAME = "io.github.olegegoism.SyMo"
@@ -17,6 +17,8 @@ TIME_UPDATE_SEC = 1
 GRAPH_HISTORY_MINUTES_DEFAULT = 5
 GRAPH_HISTORY_MINUTES_MIN = 1
 GRAPH_HISTORY_MINUTES_MAX = 480
+# Готовые варианты длины истории на вкладке «Графики».
+GRAPH_HISTORY_PRESETS = (5, 15, 30, 60, 120, 240, 480)
 
 _HOME = Path.home()
 LOG_FILE = _HOME / ".symo_log.txt"
@@ -35,6 +37,7 @@ MENU_ORDER_DEFAULT = [
     'uptime',
     'battery',
     'gpu',
+    'show_overview',
     'show_power_off',
     'show_reboot',
     'show_lock',
@@ -42,6 +45,8 @@ MENU_ORDER_DEFAULT = [
     'ping_network',
     'show_system_info',
 ]
+# Группы вкладки «Меню»: показатели идут в меню первыми, за ними — действия.
+METRIC_MENU_KEYS = tuple(MENU_ORDER_DEFAULT[:MENU_ORDER_DEFAULT.index('show_overview')])
 
 POLL_INTERVAL_DEFAULT_SEC = 1
 POLL_INTERVAL_MIN_SEC = 1

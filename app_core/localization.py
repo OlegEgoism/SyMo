@@ -76,3 +76,11 @@ def format_uptime(raw_uptime: str) -> str:
     if day_label == f'uptime_day_{plural_key}':
         day_label = 'day' if days == 1 else 'days'
     return f"{days} {day_label}, {time_part}"
+
+
+def format_duration(minutes: int) -> str:
+    """«5 мин», «2 ч» — для длины истории графиков и промежутков окна «Обзор»."""
+    minutes = int(minutes)
+    if minutes >= 60 and minutes % 60 == 0:
+        return tr('duration_hours').format(minutes // 60)
+    return tr('duration_minutes').format(minutes)

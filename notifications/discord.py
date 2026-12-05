@@ -25,6 +25,8 @@ class DiscordNotifier:
         self.webhook_url: Optional[str] = None
         self.enabled: bool = False
         self.notification_interval: int = 3600
+        # False — состояние по расписанию не присылается, только оповещения.
+        self.send_status: bool = True
         # Причина последней неудачной отправки — для окна настроек («Проверить»).
         self.last_error: Optional[str] = None
         # Адрес помечен как лежащий в связке ключей, но не прочитался: пустое поле в
@@ -33,13 +35,14 @@ class DiscordNotifier:
         if autoload:
             self.load_config()
 
-    def configure(self, webhook_url: str, enabled: bool, interval: int) -> None:
+    def configure(self, webhook_url: str, enabled: bool, interval: int, send_status: bool = True) -> None:
         """Задать параметры в памяти, не трогая файл конфигурации."""
         self.webhook_url = (webhook_url or '').strip() or None
         if self.webhook_url:
             self.webhook_unreadable = False
         self.enabled = bool(enabled)
         self.notification_interval = normalize_interval(interval)
+        self.send_status = bool(send_status)
 
     def load_config(self) -> None:
         config = read_json(DISCORD_CONFIG_FILE)
@@ -50,13 +53,14 @@ class DiscordNotifier:
                 webhook_url or '',
                 config.get('enabled', False),
                 config.get('notification_interval', 3600),
+                config.get('send_status', True),
             )
             # Адрес webhook из старых версий лежит в файле открытым текстом: переносим в связку ключей.
             if config.get('DISCORD_WEBHOOK_URL') and secret_store.available():
                 self._write_config()
 
-    def save_config(self, webhook_url: str, enabled: bool, interval: int) -> bool:
-        self.configure(webhook_url, enabled, interval)
+    def save_config(self, webhook_url: str, enabled: bool, interval: int, send_status: bool = True) -> bool:
+        self.configure(webhook_url, enabled, interval, send_status)
         return self._write_config()
 
     def _write_config(self) -> bool:
@@ -66,6 +70,7 @@ class DiscordNotifier:
                                            unreadable=self.webhook_unreadable),
                 'enabled': self.enabled,
                 'notification_interval': self.notification_interval,
+                'send_status': self.send_status,
             }, mode=0o600)
             return True
         except Exception as e:

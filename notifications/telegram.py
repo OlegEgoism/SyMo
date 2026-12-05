@@ -179,6 +179,8 @@ class TelegramNotifier:
         self.chat_id: Optional[str] = None
         self.enabled: bool = False
         self.notification_interval: int = 3600
+        # False — состояние по расписанию не присылается, только оповещения и ответы бота.
+        self.send_status: bool = True
         self.screenshot_quality: str = "medium"
         # Причина последней неудачной отправки — для окна настроек («Проверить»).
         self.last_error: Optional[str] = None
@@ -197,7 +199,8 @@ class TelegramNotifier:
 
     def configure(self, token: str, chat_id: str, enabled: bool, interval: int,
                   screenshot_quality: str = "medium", *, allowed_user_ids: Iterable[int] = (),
-                  allow_remote_power: bool = False, allow_remote_screenshot: bool = False) -> None:
+                  allow_remote_power: bool = False, allow_remote_screenshot: bool = False,
+                  send_status: bool = True) -> None:
         """Задать параметры в памяти, не трогая файл конфигурации."""
         self.token = (token or '').strip() or None
         if self.token:
@@ -209,6 +212,7 @@ class TelegramNotifier:
         self.allowed_user_ids = _normalize_user_ids(list(allowed_user_ids))
         self.allow_remote_power = bool(allow_remote_power)
         self.allow_remote_screenshot = bool(allow_remote_screenshot)
+        self.send_status = bool(send_status)
 
     def load_config(self) -> None:
         config = read_json(TELEGRAM_CONFIG_FILE)
@@ -224,6 +228,7 @@ class TelegramNotifier:
                 allowed_user_ids=_normalize_user_ids(config.get('allowed_user_ids')),
                 allow_remote_power=config.get('allow_remote_power', False),
                 allow_remote_screenshot=config.get('allow_remote_screenshot', False),
+                send_status=config.get('send_status', True),
             )
             # Токен из старых версий лежит в файле открытым текстом: переносим в связку ключей.
             if config.get('TELEGRAM_BOT_TOKEN') and secret_store.available():
@@ -231,10 +236,11 @@ class TelegramNotifier:
 
     def save_config(self, token: str, chat_id: str, enabled: bool, interval: int,
                     screenshot_quality: str = "medium", *, allowed_user_ids: Iterable[int] = (),
-                    allow_remote_power: bool = False, allow_remote_screenshot: bool = False) -> bool:
+                    allow_remote_power: bool = False, allow_remote_screenshot: bool = False,
+                    send_status: bool = True) -> bool:
         self.configure(token, chat_id, enabled, interval, screenshot_quality,
                        allowed_user_ids=allowed_user_ids, allow_remote_power=allow_remote_power,
-                       allow_remote_screenshot=allow_remote_screenshot)
+                       allow_remote_screenshot=allow_remote_screenshot, send_status=send_status)
         return self._write_config()
 
     def _write_config(self) -> bool:
@@ -249,6 +255,7 @@ class TelegramNotifier:
                 'allowed_user_ids': self.allowed_user_ids,
                 'allow_remote_power': self.allow_remote_power,
                 'allow_remote_screenshot': self.allow_remote_screenshot,
+                'send_status': self.send_status,
             }, mode=0o600)
             return True
         except Exception as e:
@@ -647,6 +654,51 @@ class TelegramNotifier:
         except Exception as e:
             logger.warning("Не удалось пропустить старые обновления Telegram: %s", e.__class__.__name__)
             return None
+
+    def fetch_bot_name(self) -> Optional[str]:
+        """Имя бота (getMe) с исходным регистром. None — токен не подошёл или нет сети;
+        причина в last_error."""
+        import requests
+        try:
+            response = requests.get(self._api_url("getMe"), timeout=10)
+        except Exception as e:
+            self.last_error = e.__class__.__name__
+            return None
+        self.last_error = self._response_error(response)
+        if self.last_error:
+            return None
+        username = (response.json().get('result') or {}).get('username')
+        return str(username) if username else None
+
+    def wait_for_private_chat(self, stop_event: threading.Event, timeout: float = 180.0) -> Optional[str]:
+        """ID личного чата, из которого боту напишут первым: «Запустить» в Telegram
+        отправляет /start. Сообщения, пришедшие до вызова, не учитываются."""
+        import requests
+        deadline = time.monotonic() + timeout
+        last_update_id: Optional[int] = None
+        while not stop_event.is_set() and time.monotonic() < deadline:
+            if last_update_id is None:
+                last_update_id = self._skip_pending_updates()
+                if last_update_id is None:
+                    stop_event.wait(2.0)
+                    continue
+            try:
+                # Короткий опрос: отмена в окне ожидания срабатывает быстро.
+                response = requests.get(self._api_url("getUpdates"),
+                                        params={'timeout': 5, 'offset': last_update_id + 1}, timeout=15)
+                updates = response.json().get('result', []) if response.status_code == 200 else None
+            except (requests.exceptions.RequestException, ValueError):
+                updates = None
+            if updates is None:
+                # Например, 409: бот SyMo ещё ждёт ответа на свой запрос и вот-вот остановится.
+                stop_event.wait(2.0)
+                continue
+            for update in updates:
+                last_update_id = int(update['update_id'])
+                chat = (update.get('message') or {}).get('chat') or {}
+                if chat.get('type') == 'private' and chat.get('id') is not None:
+                    return str(chat['id'])
+        return None
 
     def _fetch_bot_username(self) -> Optional[str]:
         import requests

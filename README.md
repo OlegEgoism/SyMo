@@ -29,34 +29,42 @@ and updates arrive with `sudo apt upgrade`.
 ## How to use
 
 **Menu.** Click the SyMo icon in the tray (top right corner of the screen). The menu shows the current
-readings, *Power Off*, *Reboot*, *Lock*, *Scheduler*, *Ping network*, *System information*,
-the language and the settings.
+readings, *Overview*, *Power Off*, *Reboot*, *Lock*, *Scheduler*, *Ping network*,
+*System information*, the language, the settings and *About* (with *Check for updates*).
 
 **Graphs.** Click a reading in the menu to open its graph. The mouse wheel zooms, dragging pans,
 hovering shows the values.
 
 <img src="docs/screenshots/graph-cpu-en.png" width="720" alt="CPU usage and temperature graph" />
 
+**Overview.** The *Overview* item shows all graphs in one window. The buttons at the top pick the
+time range (5 min, 1 h, 8 h); clicking a graph opens it in its own window.
+
+<img src="docs/screenshots/overview-en.png" width="720" alt="Overview window with all graphs" />
+
 **Shutdown timer.** *Scheduler* → minutes and action → *Apply*.
 A minute before the deadline a window appears where you can cancel it.
 
 **Settings.** The *Settings* menu item:
 
-- *Display* — what to show in the tray and in the menu, item order, start on login;
+- *Display* — what to show in the tray, start on login and update checks;
+- *Menu* — which items to show and in what order (▲▼ buttons);
 - *Intervals* — how often the readings update;
 - *Notifications* — Telegram, Discord and alerts on overheating and full memory or disk;
-- *Logging* and *Graphs* — the log, graph colors and history length.
+- *Graphs* — history length and colors;
+- *Advanced* — disk and ping host, the log, reset, export and import of settings.
 
-<img src="docs/screenshots/settings-en.png" width="600" alt="Settings, Display tab" />
+<img src="docs/screenshots/settings-menu-en.png" width="600" alt="Settings, Menu tab" />
 
 **Telegram bot** sends the system status, graphs and screenshots and can power off the computer.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
-2. Find your ID, for example with [@userinfobot](https://t.me/userinfobot).
-3. *Settings* → *Notifications*: paste the token and the ID, tick *Telegram notifications*,
-   click *Test*, then *Apply*.
-4. Send `/help` to the bot to see all commands. Power off and screenshots work only when
-   allowed with the checkboxes on the same tab.
+2. *Settings* → *Notifications*: paste the token and click *Connect*.
+3. Open your bot in Telegram and press *Start* — SyMo fills in the chat ID itself.
+4. Click *Apply*. Send `/help` to the bot to see all commands.
+
+Power off and screenshots work only when allowed with the checkboxes on the same tab.
+To get alerts only, untick *Send the status every…*.
 
 <img src="docs/screenshots/settings-notifications-en.png" width="600" alt="Settings, Notifications tab" />
 

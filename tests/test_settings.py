@@ -109,3 +109,83 @@ def test_malformed_values_do_not_break_startup(tmp_path):
     assert settings["update_last_check"] == 0.0
     assert settings["cpu"] is True and settings["logging_enabled"] is True
     assert normalize_settings({"menu_order": True})["menu_order"] == settings["menu_order"]
+
+
+def test_counters_hidden_from_menu_where_they_cannot_work():
+    from app_core.app import visible_menu_keys
+    settings = normalize_settings({"keyboard_clicks": True, "mouse_clicks": True})
+    assert "mouse_clicks" in visible_menu_keys(settings, True)
+    hidden = visible_menu_keys(settings, False)
+    assert "mouse_clicks" not in hidden and "keyboard_clicks" not in hidden and "cpu" in hidden
+
+
+def test_tray_warning_only_in_gnome_without_watcher(monkeypatch):
+    from app_core import app
+    monkeypatch.setattr(app, "tray_watcher_present", lambda: False)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "XFCE")
+    assert not app.tray_needs_extension()          # старая панель покажет значок и так
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    assert app.tray_needs_extension()
+    monkeypatch.setattr(app, "tray_watcher_present", lambda: True)
+    assert not app.tray_needs_extension()
+
+
+def test_settings_window_layout():
+    from gi.repository import Gtk
+    from app_core.about import show_about
+    from app_core.dialogs import SettingsDialog
+    from app_core.localization import tr
+
+    dialog = SettingsDialog(None, normalize_settings({}))
+    try:
+        stack = dialog.get_content_area().get_children()[1]
+        assert "license" not in [child_name for child_name in (stack.child_get_property(c, "name")
+                                                               for c in stack.get_children())]
+        assert dialog.telegram_connect_button.get_label() == tr('telegram_connect')
+        assert not dialog.groups_expander.get_expanded()
+        # Без флажка «Присылать состояние» интервал недоступен: по каналу идут только оповещения.
+        dialog.telegram_send_status_check.set_active(False)
+        assert not dialog.interval_spin.get_sensitive()
+    finally:
+        dialog.destroy()
+    about = show_about(lambda: None)
+    try:
+        assert isinstance(about, Gtk.AboutDialog) and about.get_version()
+    finally:
+        about.destroy()
+
+
+def test_menu_order_groups_readings_before_actions():
+    from app_core.settings import normalize_menu_order
+    # Старый порядок: действие между показателями, «Обзора» ещё нет.
+    order = normalize_menu_order(['ram', 'show_lock', 'cpu', 'swap', 'disk', 'net', 'keyboard_clicks', 'mouse_clicks',
+                                  'uptime', 'battery', 'gpu', 'show_power_off', 'show_reboot', 'show_timer',
+                                  'ping_network', 'show_system_info'])
+    assert order[:2] == ['ram', 'cpu'] and order.index('gpu') < order.index('show_lock')
+    # Новый пункт встаёт на своё место по умолчанию — первым среди действий, а не в конец.
+    assert order[order.index('gpu') + 1] == 'show_overview'
+
+
+def test_menu_tab_history_presets_and_advanced_tab():
+    from app_core.dialogs import SettingsDialog
+    from app_core.localization import format_duration
+
+    assert format_duration(5) == "5 min" and format_duration(120) == "2 h" and format_duration(90) == "90 min"
+    dialog = SettingsDialog(None, normalize_settings({"graph_history_minutes": 45, "show_reboot": False}))
+    try:
+        stack = dialog.get_content_area().get_children()[1]
+        assert [stack.child_get_property(c, "name") for c in stack.get_children()] == \
+            ["display", "menu", "poll_interval", "notify", "graphs", "advanced"]
+        # Порядок — кнопками ▲▼; флажок отвечает за показ пункта.
+        assert dialog.metrics_order.keys()[:2] == ['cpu', 'ram']
+        dialog.metrics_order.move(0, 1)
+        dialog.metrics_order.move(0, -1)              # первый пункт выше не поднимается
+        assert dialog.get_menu_order()[:2] == ['ram', 'cpu']
+        assert dialog.get_menu_visibility()['show_reboot'] is False
+        assert all(key not in dialog.metrics_order.keys() for key in dialog.actions_order.keys())
+        # Значение не из готовых вариантов (из старой версии) сохраняется.
+        assert dialog.get_graph_history_minutes() == 45
+        dialog.graph_history_combo.set_active_id("480")
+        assert dialog.get_graph_history_minutes() == 480
+    finally:
+        dialog.destroy()

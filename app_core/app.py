@@ -4,6 +4,7 @@ import ctypes
 import dataclasses
 import importlib
 import logging
+import os
 import signal
 import subprocess
 import threading
@@ -20,6 +21,8 @@ from gi.repository import Gio, Gtk, GLib
 from .constants import (
     APP_ID,
     APP_NAME,
+    APP_VERSION,
+    METRIC_MENU_KEYS,
     ICON_FALLBACK,
     LOG_FILE,
     SETTINGS_FILE,
@@ -28,8 +31,10 @@ from .constants import (
     POLL_INTERVAL_DEFAULT_SEC,
 )
 from . import autostart, updates
+from .about import show_about
 from .alerts import AlertMonitor, show_desktop_notification
 from .graphs import GraphWindow, build_graph_specs
+from .overview import OverviewWindow
 from .history import MetricsHistory
 from .input_counters import KINDS as INPUT_COUNTER_KINDS, InputCounters
 from .language import LANGUAGES
@@ -121,7 +126,42 @@ def _add_unix_signal_handler(signum: int, handler) -> None:
         pass
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, handler)
 
-POWER_MENU_KEYS = ('show_power_off', 'show_reboot', 'show_lock', 'show_timer')
+# Имя на сессионной шине у того, кто показывает значки AppIndicator (в GNOME — расширение).
+TRAY_WATCHER_NAME = "org.kde.StatusNotifierWatcher"
+APP_INDICATOR_EXTENSION_PACKAGE = "gnome-shell-extension-appindicator"
+# При входе в систему расширение трея может запуститься позже SyMo: проверяем не сразу.
+TRAY_RECHECK_SEC = 15
+
+
+def tray_watcher_present() -> bool:
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "NameHasOwner", GLib.Variant("(s)", (TRAY_WATCHER_NAME,)), GLib.VariantType("(b)"),
+                              Gio.DBusCallFlags.NONE, 5000, None)
+        return bool(reply.unpack()[0])
+    except GLib.Error:
+        # Не удалось узнать — не пугаем пользователя предупреждением.
+        return True
+
+
+def tray_needs_extension() -> bool:
+    """В GNOME без расширения значок AppIndicator не виден вовсе. В XFCE, MATE и других
+    старых панелях libayatana показывает его и без наблюдателя, поэтому там не предупреждаем."""
+    return "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() and not tray_watcher_present()
+
+
+_RESPONSE_DONT_SHOW_AGAIN = 1
+OVERVIEW_KEY = 'overview'
+
+INPUT_COUNTER_MENU_KEYS = tuple(f'{kind}_clicks' for kind in INPUT_COUNTER_KINDS)
+
+
+def visible_menu_keys(settings: Dict[str, Any], input_counters_available: bool) -> list[str]:
+    """Пункты меню по порядку из настроек. Счётчики, которые здесь не работают (Wayland),
+    не показываются вовсе: строка «N/A» в меню только мешает."""
+    return [key for key in normalize_menu_order(settings.get('menu_order'))
+            if settings.get(key, True) and (input_counters_available or key not in INPUT_COUNTER_MENU_KEYS)]
 
 
 class SystemTrayApp:
@@ -130,6 +170,8 @@ class SystemTrayApp:
         self.settings_file = SETTINGS_FILE
         self.visibility_settings: Dict[str, Any] = load_settings(self.settings_file)
 
+        # Язык сохраняется при первом же запуске, так что его отсутствие — первый запуск.
+        self._first_run = not self.visibility_settings.get('language')
         if not self.visibility_settings.get('language'):
             self.visibility_settings['language'] = detect_system_language()
             self.save_settings()
@@ -138,6 +180,9 @@ class SystemTrayApp:
         self.update_checker = updates.UpdateChecker(self.visibility_settings, self.save_settings,
                                                     self._on_update_found)
         self.available_update: Optional[str] = self.update_checker.known_update()
+        # Пакет из apt-репозитория обновляется вместе с системой, а не скачиванием с GitHub.
+        self.updates_via_apt = updates.installed_from_apt_repo()
+        self._about_dialog: Optional[Gtk.AboutDialog] = None
 
         _route_app_indicator_warnings()
         self.indicator = AppInd.Indicator.new(APP_ID, ICON_FALLBACK, AppInd.IndicatorCategory.SYSTEM_SERVICES)
@@ -151,7 +196,8 @@ class SystemTrayApp:
         self._progress_dialog: Optional[Gtk.MessageDialog] = None
 
         self.graph_specs = build_graph_specs()
-        self.graph_windows: Dict[str, GraphWindow] = {}
+        # Окна графиков по ключу метрики; окно «Обзор» — под ключом OVERVIEW_KEY.
+        self.graph_windows: Dict[str, Any] = {}
         self.metrics_history = MetricsHistory(self._graph_history_points(self.visibility_settings['graph_history_minutes']))
         self.latest_snapshot: Optional[MetricsSnapshot] = None
 
@@ -260,6 +306,7 @@ class SystemTrayApp:
         self._new_item('uptime', f"{tr('uptime_label')}: N/A", None)
         self._new_item('battery', f"{tr('battery_label')}: N/A", open_graph('battery'))
         self._new_item('gpu', f"{tr('gpu_label')}: N/A", open_graph('gpu'))
+        self._new_item('show_overview', tr('overview'), lambda *_: self.show_overview())
         self._new_item('show_power_off', tr('power_off'),
                        lambda w: pc.confirm_action(w, pc.power_off, tr('confirm_text_power_off')))
         self._new_item('show_reboot', tr('reboot'),
@@ -271,30 +318,32 @@ class SystemTrayApp:
         self._new_item('show_system_info', tr('system_info'), self.on_system_info_click)
 
         menu = Gtk.Menu()
-        order = normalize_menu_order(self.visibility_settings.get('menu_order'))
-        self.visibility_settings['menu_order'] = order
-        visible = [key for key in order if self.visibility_settings.get(key, True)]
+        self.visibility_settings['menu_order'] = normalize_menu_order(self.visibility_settings.get('menu_order'))
+        visible = visible_menu_keys(self.visibility_settings, self.input_counters.available)
 
         settings_item = Gtk.MenuItem(label=tr('settings_label'))
         settings_item.connect("activate", self.show_settings)
+        about_item = Gtk.MenuItem(label=tr('about_label'))
+        about_item.connect("activate", self.show_about)
         quit_item = Gtk.MenuItem(label=tr('exit_app'))
         quit_item.connect("activate", self.quit)
 
         # None — разделитель; лишние (в начале и подряд) отбрасываются ниже.
         entries: list[Optional[Gtk.MenuItem]] = []
-        power_started = False
+        actions_started = False
         for key in visible:
-            if key in POWER_MENU_KEYS and not power_started:
-                power_started = True
+            # Показатели и действия разделены, как на вкладке «Меню».
+            if key not in METRIC_MENU_KEYS and not actions_started:
+                actions_started = True
                 entries.append(None)
             if key == 'ping_network':
                 entries += [None, self.menu_items[key], None]
             else:
                 entries.append(self.menu_items[key])
-        update_item = Gtk.MenuItem(label=tr('update_menu_item').format(self.available_update or ''))
+        update_item = Gtk.MenuItem(label=self._update_label(self.available_update or ''))
         update_item.connect("activate", self._open_releases_page)
         self.menu_items['update'] = update_item
-        entries += [None, update_item, self._build_language_menu_item(), settings_item, None, quit_item]
+        entries += [None, update_item, self._build_language_menu_item(), settings_item, about_item, None, quit_item]
 
         prev_is_separator = True
         for entry in entries:
@@ -360,7 +409,8 @@ class SystemTrayApp:
             self.settings_dialog.present()
             return
         from .dialogs import SettingsDialog
-        dialog = SettingsDialog(None, self.visibility_settings, on_replace_settings=self._replace_settings)
+        dialog = SettingsDialog(None, self.visibility_settings, on_replace_settings=self._replace_settings,
+                                pause_telegram_bot=self.telegram_notifier.stop_bot)
         self.settings_dialog = dialog
         self.power_control.set_parent_window(dialog)
         dialog.connect("response", self._on_settings_response)
@@ -383,6 +433,8 @@ class SystemTrayApp:
             dialog.destroy()
             if self.settings_dialog is dialog:
                 self.settings_dialog = None
+            # «Подключить бота» мог остановить бота на время ожидания сообщения.
+            self.telegram_notifier.start_bot()
 
     def _apply_settings(self, dialog: SettingsDialog) -> None:
         vs = self.visibility_settings
@@ -406,7 +458,7 @@ class SystemTrayApp:
         self.metrics_sampler.disk_path = vs['disk_path']
         for key, spin in dialog.alert_spins.items():
             vs[key] = sanitize_alert_threshold(key, spin.get_value_as_int())
-        self._set_graph_history_window(dialog.graph_history_spin.get_value_as_int())
+        self._set_graph_history_window(dialog.get_graph_history_minutes())
         for key, spin in dialog.poll_interval_spins().items():
             vs[key] = sanitize_poll_interval(spin.get_value_as_int())
         if not vs['logging_enabled']:
@@ -430,6 +482,7 @@ class SystemTrayApp:
                 dialog.webhook_entry.get_text().strip(),
                 dialog.discord_enable_check.get_active(),
                 int(dialog.discord_interval_spin.get_value()),
+                dialog.discord_send_status_check.get_active(),
         ):
             if disc.enabled and not disc_enabled_before:
                 self.last_discord_notification_time = float("-inf")
@@ -439,6 +492,8 @@ class SystemTrayApp:
         if not self.save_settings():
             self._show_message(tr('error'), tr('settings_save_error'))
         self.create_menu()
+        for window in self.graph_windows.values():
+            window.refresh_texts()
 
     @staticmethod
     def _telegram_settings_error(dialog: SettingsDialog) -> Optional[str]:
@@ -464,6 +519,7 @@ class SystemTrayApp:
                 allowed_user_ids=allowed_user_ids,
                 allow_remote_power=dialog.allow_remote_power_check.get_active(),
                 allow_remote_screenshot=dialog.allow_remote_screenshot_check.get_active(),
+                send_status=dialog.telegram_send_status_check.get_active(),
         ):
             self._show_message(tr('error'), tr('setting_telegram_error'))
             return
@@ -502,14 +558,42 @@ class SystemTrayApp:
             window.refresh_texts()
         show_message(tr('ok') if saved else tr('error'), message if saved else tr('settings_save_error'))
 
+    def _update_label(self, version: str) -> str:
+        return tr('update_menu_item_apt' if self.updates_via_apt else 'update_menu_item').format(version)
+
+    def _update_text(self, version: str) -> str:
+        return tr('update_available_apt' if self.updates_via_apt else 'update_available').format(version)
+
     def _on_update_found(self, version: str, first_time: bool) -> None:
         self.available_update = version
-        self.menu_items['update'].set_label(tr('update_menu_item').format(version))
+        self.menu_items['update'].set_label(self._update_label(version))
         self.menu_items['update'].set_visible(True)
         if first_time:
-            show_desktop_notification(tr('update_available').format(version), title=APP_NAME)
+            show_desktop_notification(self._update_text(version), title=APP_NAME)
+
+    def show_about(self, *_args) -> None:
+        if self._about_dialog is not None and self._about_dialog.get_mapped():
+            self._about_dialog.present()
+            return
+        self._about_dialog = show_about(self.check_updates_now)
+        self._about_dialog.connect("destroy", lambda *_: setattr(self, '_about_dialog', None))
+
+    def check_updates_now(self) -> None:
+        self.update_checker.check_now(self._report_update_check)
+
+    def _report_update_check(self, version: Optional[str]) -> None:
+        parent = mapped_or_none(self._about_dialog)
+        if version is None:
+            show_message(tr('error'), tr('update_check_failed'), parent)
+        elif updates.is_newer(version):
+            show_message(APP_NAME, self._update_text(version), parent)
+        else:
+            show_message(APP_NAME, tr('update_latest').format(APP_VERSION), parent)
 
     def _open_releases_page(self, *_args) -> None:
+        if self.updates_via_apt:
+            show_message(APP_NAME, tr('update_via_apt').format(self.available_update or ''))
+            return
         try:
             Gio.AppInfo.launch_default_for_uri(updates.RELEASES_PAGE_URL, None)
         except GLib.Error as e:
@@ -587,9 +671,24 @@ class SystemTrayApp:
             on_destroy=self._on_graph_destroyed,
         )
 
+    def show_overview(self) -> None:
+        window = self.graph_windows.get(OVERVIEW_KEY)
+        if window is not None and window.is_visible():
+            window.present()
+            return
+        self.graph_windows[OVERVIEW_KEY] = OverviewWindow(
+            self.graph_specs, self.metrics_history.samples, self.graph_line_color,
+            history_minutes=lambda: int(self.visibility_settings['graph_history_minutes']),
+            open_graph=self.show_graph,
+            on_destroy=lambda window: self._forget_window(OVERVIEW_KEY, window),
+        )
+
+    def _forget_window(self, key: str, window: Any) -> None:
+        if self.graph_windows.get(key) is window:
+            del self.graph_windows[key]
+
     def _on_graph_destroyed(self, window: GraphWindow) -> None:
-        if self.graph_windows.get(window.spec.key) is window:
-            del self.graph_windows[window.spec.key]
+        self._forget_window(window.spec.key, window)
 
     def _metric_intervals(self) -> Dict[str, int]:
         vs = self.visibility_settings
@@ -630,13 +729,15 @@ class SystemTrayApp:
 
     def _send_periodic_notifications(self, snapshot: MetricsSnapshot) -> None:
         now = time.monotonic()
-        if (self.telegram_notifier.enabled and
-                now - self.last_telegram_notification_time >= self.telegram_notifier.notification_interval):
+        # send_status выключен — по каналу идут только оповещения (и ответы бота).
+        tel, disc = self.telegram_notifier, self.discord_notifier
+        if (tel.enabled and tel.send_status and
+                now - self.last_telegram_notification_time >= tel.notification_interval):
             self.telegram_dispatcher.submit(format_status_message(snapshot, "html"))
             self.last_telegram_notification_time = now
 
-        if (self.discord_notifier.enabled and
-                now - self.last_discord_notification_time >= self.discord_notifier.notification_interval):
+        if (disc.enabled and disc.send_status and
+                now - self.last_discord_notification_time >= disc.notification_interval):
             self.discord_dispatcher.submit(format_status_message(snapshot, "markdown"))
             self.last_discord_notification_time = now
 
@@ -825,3 +926,30 @@ class SystemTrayApp:
         self.update_info()
         GLib.timeout_add_seconds(TIME_UPDATE_SEC, self.update_info)
         self.update_checker.start()
+        GLib.timeout_add_seconds(2, self._check_tray, False)
+
+    def _check_tray(self, recheck: bool) -> bool:
+        """Сообщить, где искать значок, а если в GNOME нет поддержки трея — как её включить."""
+        if not tray_needs_extension():
+            if self._first_run:
+                show_desktop_notification(tr('first_run_notification'), title=APP_NAME)
+        elif not recheck:
+            GLib.timeout_add_seconds(TRAY_RECHECK_SEC, self._check_tray, True)
+        elif self.visibility_settings.get('warn_missing_tray', True):
+            self._show_tray_missing()
+        return GLib.SOURCE_REMOVE
+
+    def _show_tray_missing(self) -> None:
+        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.OK,
+                                   text=tr('tray_missing').format(f"sudo apt install {APP_INDICATOR_EXTENSION_PACKAGE}"))
+        dialog.set_title(APP_NAME)
+        dialog.add_button(tr('dont_show_again'), _RESPONSE_DONT_SHOW_AGAIN)
+
+        def on_response(d, response):
+            d.destroy()
+            if response == _RESPONSE_DONT_SHOW_AGAIN:
+                self.visibility_settings['warn_missing_tray'] = False
+                self.save_settings()
+
+        dialog.connect("response", on_response)
+        dialog.show()

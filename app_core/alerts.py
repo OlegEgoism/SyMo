@@ -18,6 +18,8 @@ REPEAT_SEC = 3600
 # Снова сработать порог может только после спада на столько: значение у самой границы
 # не должно слать оповещение каждые несколько секунд.
 HYSTERESIS = 5.0
+# Порог должен держаться столько секунд подряд: короткий скачок температуры — не повод.
+HOLD_SEC = 30
 ALERT_SETTING_KEYS = ('alert_cpu_temp_c', 'alert_ram_percent', 'alert_disk_percent')
 
 
@@ -46,6 +48,8 @@ RULES = (
 class AlertMonitor:
     _active: Dict[str, bool] = field(default_factory=dict)
     _last_sent: Dict[str, float] = field(default_factory=dict)
+    # С какого момента значение непрерывно не ниже порога.
+    _above_since: Dict[str, float] = field(default_factory=dict)
 
     def check(self, snapshot: MetricsSnapshot, settings: dict, now: float) -> list[str]:
         """Сообщения для отправки сейчас. Порог 0 — оповещение выключено."""
@@ -53,13 +57,14 @@ class AlertMonitor:
         for rule in RULES:
             threshold = int(settings.get(rule.setting_key) or 0)
             value = rule.value(snapshot)
-            if threshold <= 0 or value is None:
+            if threshold <= 0 or value is None or value < threshold - HYSTERESIS:
                 self._active[rule.setting_key] = False
-                continue
-            if value < threshold - HYSTERESIS:
-                self._active[rule.setting_key] = False
+                self._above_since.pop(rule.setting_key, None)
                 continue
             if value < threshold:
+                self._above_since.pop(rule.setting_key, None)
+                continue
+            if now - self._above_since.setdefault(rule.setting_key, now) < HOLD_SEC:
                 continue
             last = self._last_sent.get(rule.setting_key, float("-inf"))
             if self._active.get(rule.setting_key) and now - last < REPEAT_SEC:

@@ -40,3 +40,28 @@ def test_failed_check_retries_within_the_hour(monkeypatch):
     started.clear()
     checker.check()
     assert started
+
+
+def test_apt_install_is_detected(tmp_path):
+    package_dir, sources = tmp_path / "opt" / "symo", tmp_path / "sources.list.d"
+    (package_dir / "app").mkdir(parents=True)
+    sources.mkdir()
+    binary = package_dir / "app" / "SyMo"
+    binary.touch()
+    assert not updates.installed_from_apt_repo(binary, package_dir, sources)      # .deb без репозитория
+    (sources / "symo.list").write_text("deb [signed-by=/usr/share/keyrings/symo.gpg] "
+                                       "https://olegegoism.github.io/SyMo ./\n")
+    assert updates.installed_from_apt_repo(binary, package_dir, sources)
+    assert not updates.installed_from_apt_repo(tmp_path / "app.py", package_dir, sources)   # исходники
+
+
+def test_manual_check_reports_the_result(monkeypatch):
+    settings = {'check_updates': False, 'update_last_check': 0.0}
+    found, reported = [], []
+    checker = updates.UpdateChecker(settings, lambda: None, lambda version, first: found.append(version))
+    monkeypatch.setattr(updates, "fetch_latest_version", lambda: "99.0")
+    monkeypatch.setattr(updates.GLib, "idle_add", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(updates.threading, "Thread", lambda target, **kw: types.SimpleNamespace(start=target))
+    # Ручная проверка работает и при выключенной автопроверке.
+    checker.check_now(reported.append)
+    assert reported == ["99.0"] and found == ["99.0"]
