@@ -9,6 +9,7 @@ import psutil
 
 from .constants import APP_NAME, APP_VERSION
 from .localization import tr
+from .system_usage import disk_usage_or_root
 
 
 def detect_cpu_model() -> str:
@@ -28,7 +29,7 @@ def build_system_info_text(disk_path: str = "/") -> str:
     cpu_freq = psutil.cpu_freq()
     ram = psutil.virtual_memory()
     swap = psutil.swap_memory()
-    disk = psutil.disk_usage(disk_path)
+    disk, disk_path = disk_usage_or_root(disk_path)
     boot_dt = datetime.fromtimestamp(psutil.boot_time()).strftime("%Y-%m-%d %H:%M:%S")
     gb = 1024 ** 3
 

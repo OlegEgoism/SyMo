@@ -1,4 +1,5 @@
 import io
+import types
 import json
 
 from app_core import updates
@@ -21,3 +22,21 @@ def test_fetch_latest_version(monkeypatch):
 
     monkeypatch.setattr(updates.urllib.request, "urlopen", offline)
     assert updates.fetch_latest_version() is None
+
+
+def test_failed_check_retries_within_the_hour(monkeypatch):
+    settings = {'check_updates': True, 'update_last_check': 0.0}
+    checker = updates.UpdateChecker(settings, lambda: None, lambda version, first: None)
+    started = []
+    monkeypatch.setattr(updates.threading, "Thread", lambda target, **kw: types.SimpleNamespace(
+        start=lambda: started.append(target)))
+    checker.check()
+    assert started and settings['update_last_check'] > 0
+    # Сети не было: время прошлой проверки откатывается, следующий ежечасный вызов повторит её.
+    checker._on_checked(None, 0.0)
+    assert settings['update_last_check'] == 0.0
+    # Время из будущего (часы переводили назад) не откладывает проверку на сутки и больше.
+    settings['update_last_check'] = updates.time.time() + 10 * updates.CHECK_INTERVAL_SEC
+    started.clear()
+    checker.check()
+    assert started

@@ -86,16 +86,23 @@ class UpdateChecker:
 
     def check(self, force: bool = False) -> None:
         settings = self._settings
-        due = time.time() - settings.get('update_last_check', 0.0) >= CHECK_INTERVAL_SEC
+        now = time.time()
+        previous = settings.get('update_last_check', 0.0)
+        # Время проверки из будущего (часы переводили назад) не должно откладывать её надолго.
+        due = not 0 <= now - previous < CHECK_INTERVAL_SEC
         if settings.get('check_updates') and (force or due):
-            settings['update_last_check'] = time.time()
-            threading.Thread(target=lambda: GLib.idle_add(self._on_checked, fetch_latest_version()),
+            settings['update_last_check'] = now
+            threading.Thread(target=lambda: GLib.idle_add(self._on_checked, fetch_latest_version(), previous),
                              name="update-check", daemon=True).start()
 
-    def _on_checked(self, version: Optional[str]) -> bool:
+    def _on_checked(self, version: Optional[str], previous_check: float = 0.0) -> bool:
         settings = self._settings
         if version:
             settings['update_latest_version'] = version
+        else:
+            # Сети не было (например, сразу после входа): повтор — при ежечасной проверке,
+            # а не через сутки.
+            settings['update_last_check'] = previous_check
         if version and is_newer(version):
             first_time = settings.get('update_notified_version') != version
             settings['update_notified_version'] = version

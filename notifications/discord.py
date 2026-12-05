@@ -27,20 +27,27 @@ class DiscordNotifier:
         self.notification_interval: int = 3600
         # Причина последней неудачной отправки — для окна настроек («Проверить»).
         self.last_error: Optional[str] = None
+        # Адрес помечен как лежащий в связке ключей, но не прочитался: пустое поле в
+        # настройках не должно стирать его из связки.
+        self.webhook_unreadable = False
         if autoload:
             self.load_config()
 
     def configure(self, webhook_url: str, enabled: bool, interval: int) -> None:
         """Задать параметры в памяти, не трогая файл конфигурации."""
         self.webhook_url = (webhook_url or '').strip() or None
+        if self.webhook_url:
+            self.webhook_unreadable = False
         self.enabled = bool(enabled)
         self.notification_interval = normalize_interval(interval)
 
     def load_config(self) -> None:
         config = read_json(DISCORD_CONFIG_FILE)
         if config:
+            webhook_url = secret_store.load_secret(config, 'DISCORD_WEBHOOK_URL', 'discord_webhook_url')
+            self.webhook_unreadable = secret_store.is_unreadable(config, 'DISCORD_WEBHOOK_URL', webhook_url)
             self.configure(
-                secret_store.load_secret(config, 'DISCORD_WEBHOOK_URL', 'discord_webhook_url') or '',
+                webhook_url or '',
                 config.get('enabled', False),
                 config.get('notification_interval', 3600),
             )
@@ -55,7 +62,8 @@ class DiscordNotifier:
     def _write_config(self) -> bool:
         try:
             atomic_write_json(DISCORD_CONFIG_FILE, {
-                **secret_store.save_secret('DISCORD_WEBHOOK_URL', 'discord_webhook_url', self.webhook_url),
+                **secret_store.save_secret('DISCORD_WEBHOOK_URL', 'discord_webhook_url', self.webhook_url,
+                                           unreadable=self.webhook_unreadable),
                 'enabled': self.enabled,
                 'notification_interval': self.notification_interval,
             }, mode=0o600)

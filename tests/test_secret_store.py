@@ -51,3 +51,26 @@ def test_missing_keyring_entry_means_no_token(tmp_path, monkeypatch, keyring):
     monkeypatch.setattr(telegram, "TELEGRAM_CONFIG_FILE", path)
     path.write_text(json.dumps({"TELEGRAM_BOT_TOKEN": None, "TELEGRAM_BOT_TOKEN_in_keyring": True}))
     assert telegram.TelegramNotifier().token is None
+
+
+def test_unreadable_secret_survives_saving_settings(tmp_path, monkeypatch, keyring):
+    # Связка ключей заперта: значения не прочитались, поля в настройках пустые. «Применить»
+    # не должно стирать токен и адрес webhook из связки.
+    keyring.update({"telegram_bot_token": "123:secret", "discord_webhook_url": "https://x/y"})
+    monkeypatch.setattr(secret_store, "lookup", lambda key: None)
+    tg_path, dc_path = tmp_path / "tg.json", tmp_path / "dc.json"
+    monkeypatch.setattr(telegram, "TELEGRAM_CONFIG_FILE", tg_path)
+    monkeypatch.setattr(discord, "DISCORD_CONFIG_FILE", dc_path)
+    tg_path.write_text(json.dumps({"TELEGRAM_BOT_TOKEN": None, "TELEGRAM_BOT_TOKEN_in_keyring": True}))
+    dc_path.write_text(json.dumps({"DISCORD_WEBHOOK_URL": None, "DISCORD_WEBHOOK_URL_in_keyring": True}))
+
+    bot, hook = telegram.TelegramNotifier(), discord.DiscordNotifier()
+    assert bot.token is None and bot.token_unreadable and hook.webhook_unreadable
+    assert bot.save_config("", "1", True, 60) and hook.save_config("", True, 60)
+    assert keyring == {"telegram_bot_token": "123:secret", "discord_webhook_url": "https://x/y"}
+    assert json.loads(tg_path.read_text())["TELEGRAM_BOT_TOKEN_in_keyring"] is True
+    assert json.loads(dc_path.read_text())["DISCORD_WEBHOOK_URL_in_keyring"] is True
+
+    # Введённый заново токен сохраняется, а стёртый после этого — удаляется.
+    assert bot.save_config("456:new", "1", True, 60) and keyring["telegram_bot_token"] == "456:new"
+    assert bot.save_config("", "1", True, 60) and "telegram_bot_token" not in keyring

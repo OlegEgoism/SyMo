@@ -58,7 +58,8 @@ class SettingsDialog(Gtk.Dialog):
         super().__init__(title=tr('settings_label'),
                          transient_for=parent if (parent and parent.get_mapped()) else None,
                          flags=0)
-        self.set_modal(True)
+        # Не модальное: модальное окно забирает весь ввод приложения, и в окнах поверх него
+        # (ошибка проверки Telegram, сохранение лога, подтверждение выключения) не нажимались кнопки.
         self.set_destroy_with_parent(True)
         self.set_default_size(760, 600)
         self.add_buttons(tr('cancel_label'), Gtk.ResponseType.CANCEL,
@@ -584,6 +585,8 @@ class SettingsDialog(Gtk.Dialog):
         if read_json(TELEGRAM_CONFIG_FILE):
             telegram.load_config()
             self.token_entry.set_text(telegram.token or '')
+            if telegram.token_unreadable:
+                self.token_entry.set_placeholder_text(tr('secret_missing'))
             self.chat_id_entry.set_text(telegram.chat_id or '')
             self.telegram_enable_check.set_active(telegram.enabled)
             self.interval_spin.set_value(telegram.notification_interval)
@@ -596,6 +599,8 @@ class SettingsDialog(Gtk.Dialog):
         if read_json(DISCORD_CONFIG_FILE):
             discord.load_config()
             self.webhook_entry.set_text(discord.webhook_url or '')
+            if discord.webhook_unreadable:
+                self.webhook_entry.set_placeholder_text(tr('secret_missing'))
             self.discord_enable_check.set_active(discord.enabled)
             self.discord_interval_spin.set_value(discord.notification_interval)
 

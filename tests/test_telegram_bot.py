@@ -176,3 +176,41 @@ def test_input_graphs_hidden_without_counters(bot):
     names = [c["command"] for c in bot.bot_commands()]
     assert "keyboard_graph" not in names and "mouse_graph" not in names and "cpu_graph" in names
     assert "/mouse_graph" not in bot._help_text() and "/cpu_graph" in bot._help_text()
+
+
+def test_start_shows_help_and_missing_graph_points_to_it(bot):
+    # /start Telegram отправляет сам, когда бота открывают впервые.
+    assert bot.send("/start")[0].startswith(tr("bot_help_message"))
+    bot.app_ref = types.SimpleNamespace(metrics_history=types.SimpleNamespace(samples=lambda _key: []))
+    sent = []
+    bot.send_message = lambda text, **_kw: sent.append(text)
+    bot._send_metric_graph("gpu")
+    assert sent == [f"❌ {tr('graph_unavailable')}. {tr('unknown_command_help')}"]
+
+
+def test_polling_waits_until_old_updates_are_skipped(monkeypatch):
+    import requests
+
+    notifier = tg.TelegramNotifier(autoload=False)
+    notifier.configure("T", "100", True, 60)
+    skips = [None, None, 7]
+    monkeypatch.setattr(notifier, "_skip_pending_updates", lambda: skips.pop(0))
+    monkeypatch.setattr(notifier, "publish_commands", lambda: True)
+    monkeypatch.setattr(notifier, "_fetch_bot_username", lambda: "symo_bot")
+
+    class Stop(tg.threading.Event):
+        def wait(self, timeout=None):
+            return self.is_set()
+
+    stop = Stop()
+    offsets = []
+
+    def get(url, params=None, timeout=None):
+        offsets.append(params['offset'])
+        stop.set()
+        return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True, "result": []})
+
+    monkeypatch.setattr(requests, "get", get)
+    notifier._bot_worker(stop)
+    # Без сети пропуск старых обновлений повторяется; опрос начинается только после него.
+    assert skips == [] and offsets == [8]

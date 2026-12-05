@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import statistics
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Dict, Optional, Sequence
@@ -27,7 +28,8 @@ TITLE_RGB: RGB = (0.92, 0.92, 0.92)
 GRID_LINES = 4
 MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM = 16, 16, 36
 TITLE_HEIGHT = 28
-# Пауза между точками длиннее этой — сон или остановка опроса: линия прерывается.
+# Пауза между точками длиннее этой (и трёх обычных шагов) — сон или остановка опроса:
+# линия прерывается.
 GAP_BREAK_SEC = 5.0
 
 
@@ -186,6 +188,13 @@ def draw_text(cr, text: str, x: float, baseline_y: float, size_px: float, rgb: R
     return width
 
 
+def _gap_threshold(samples: Sequence[Sample]) -> float:
+    """Пауза, после которой линия прерывается. После прореживания длинной истории
+    соседние точки отстоят на десятки секунд, поэтому порог считается от обычного шага."""
+    steps = [b[0] - a[0] for a, b in zip(samples, samples[1:])]
+    return max(GAP_BREAK_SEC, 3 * statistics.median(steps)) if steps else GAP_BREAK_SEC
+
+
 def _x_positions(samples: Sequence[Sample], left: float, plot_w: float) -> list[float]:
     """Координата X по времени точки: сон и пропуски видны как разрывы, а не сжимаются."""
     t0, t1 = samples[0][0], samples[-1][0]
@@ -238,7 +247,8 @@ def render_graph(cr, spec: GraphSpec, samples: Sequence[Sample], width: float, h
                   spec.axis_label_rgb, align="right")
 
     xs = _x_positions(samples, margin_left, plot_w)
-    drawn = [(series, get_color(series.color_key)) for series in spec.series
+    gap_break = _gap_threshold(samples)
+    drawn =[(series, get_color(series.color_key)) for series in spec.series
              if any(series.value(sample) is not None for sample in samples)]
     for series, color in drawn:
         max_value = max(1e-9, series.max_value(samples) if series.max_value else axis_max)
@@ -248,7 +258,7 @@ def render_graph(cr, spec: GraphSpec, samples: Sequence[Sample], width: float, h
         prev_ts = None
         for x, sample in zip(xs, samples):
             value = series.value(sample)
-            if value is None or (prev_ts is not None and sample[0] - prev_ts > GAP_BREAK_SEC):
+            if value is None or (prev_ts is not None and sample[0] - prev_ts > gap_break):
                 line_started = False
             prev_ts = sample[0]
             if value is None:

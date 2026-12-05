@@ -547,7 +547,8 @@ class SystemTrayApp:
         def worker():
             cmd = ["ping", "-c", str(count), "-w", str(timeout), host]
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True)
+                # -w не ограничивает поиск имени в DNS, а окно ожидания закрыть нельзя.
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 15)
                 ok = (proc.returncode == 0)
                 out = proc.stdout.strip() or proc.stderr.strip() or tr('ping_error')
                 title = tr('ok') if ok else tr('error')
@@ -613,14 +614,18 @@ class SystemTrayApp:
             snapshot = dataclasses.replace(raw, uptime=format_uptime(raw.uptime))
             self.latest_snapshot = snapshot
             self.metrics_history.append_snapshot(snapshot)
-
-            self._update_ui(snapshot)
-            self._send_periodic_notifications(snapshot)
-            self._check_alerts(snapshot)
-            self._write_metrics_log(snapshot)
-            self._record_profiling(cycle_start)
         except Exception as e:
             logger.exception("Ошибка в update_info: %s", e)
+            return True
+        # Сбой одного шага (например, не записался значок в трее) не должен отключать
+        # оповещения, уведомления и лог.
+        for stage in (self._update_ui, self._send_periodic_notifications, self._check_alerts,
+                      self._write_metrics_log):
+            try:
+                stage(snapshot)
+            except Exception as e:
+                logger.exception("Ошибка в update_info (%s): %s", stage.__name__, e)
+        self._record_profiling(cycle_start)
         return True
 
     def _send_periodic_notifications(self, snapshot: MetricsSnapshot) -> None:

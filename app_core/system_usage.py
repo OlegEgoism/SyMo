@@ -177,6 +177,15 @@ def format_count(value: Optional[int]) -> str:
     return "N/A" if value is None else str(value)
 
 
+def disk_usage_or_root(path: str = "/") -> Tuple[Any, str]:
+    """psutil.disk_usage и измеренный путь. Выбранный диск отключён — показываем корневой
+    раздел, и подписи (оповещение, «Информация о системе») называют его, а не отключённый."""
+    try:
+        return psutil.disk_usage(path), path
+    except OSError:
+        return psutil.disk_usage('/'), '/'
+
+
 def initial_network_state() -> Dict[str, Any]:
     return {'time': time.monotonic(), 'nics': network_counters()}
 
@@ -203,13 +212,10 @@ class SystemUsage:
         return s.used / (1024 ** 3), s.total / (1024 ** 3)
 
     @staticmethod
-    def get_disk_usage(path: str = "/") -> Tuple[float, float]:
-        try:
-            d = psutil.disk_usage(path)
-        except OSError:
-            # Выбранный диск отключён: показываем корневой раздел.
-            d = psutil.disk_usage('/')
-        return d.used / (1024 ** 3), d.total / (1024 ** 3)
+    def get_disk_usage(path: str = "/") -> Tuple[float, float, str]:
+        """Занято и всего, ГБ, и путь, который на самом деле измерен."""
+        d, measured = disk_usage_or_root(path)
+        return d.used / (1024 ** 3), d.total / (1024 ** 3), measured
 
     @staticmethod
     def get_battery() -> Tuple[Optional[float], Optional[bool]]:
@@ -265,11 +271,15 @@ class GpuUsage:
     раз в несколько секунд, а главный цикл берёт последнее значение.
     """
     _NVIDIA_POLL_SEC = 5.0
+    # После сбоя (например, драйвер ещё не поднялся после пробуждения) опрос не
+    # прекращается, а повторяется реже.
+    _NVIDIA_RETRY_SEC = 60.0
 
     def __init__(self) -> None:
         self._sysfs = sorted(glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"))
         self._value: Optional[float] = None
         self._nvidia_started = False
+        self._nvidia_failed = False
 
     def read(self) -> Optional[float]:
         for path in self._sysfs:
@@ -284,16 +294,25 @@ class GpuUsage:
 
     def _poll_nvidia(self) -> None:
         while True:
-            try:
-                out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                                     capture_output=True, text=True, timeout=10, check=True).stdout
-                values = [float(line) for line in out.split() if line.strip()]
-                self._value = max(values) if values else None
-            except Exception as e:
-                logger.info("nvidia-smi недоступен, загрузка GPU не показывается: %s", e)
-                self._value = None
-                return
-            time.sleep(self._NVIDIA_POLL_SEC)
+            time.sleep(self._poll_nvidia_once())
+
+    def _poll_nvidia_once(self) -> float:
+        """Один опрос nvidia-smi; вернуть паузу до следующего."""
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=10, check=True).stdout
+            values = [float(line) for line in out.split() if line.strip()]
+        except Exception as e:
+            if not self._nvidia_failed:
+                logger.info("nvidia-smi не ответил, загрузка GPU не показывается: %s", e)
+            self._nvidia_failed = True
+            self._value = None
+            return self._NVIDIA_RETRY_SEC
+        if self._nvidia_failed:
+            logger.info("nvidia-smi снова отвечает")
+        self._nvidia_failed = False
+        self._value = max(values) if values else None
+        return self._NVIDIA_POLL_SEC
 
 
 class MetricsSampler:
@@ -336,8 +355,6 @@ class MetricsSampler:
             if now - self._last_update_ts[key] < min_interval:
                 continue
             self._cache[key] = self._collect_metric(key, prev_net_data)
-            if key == "disk":
-                self._cache["disk_path"] = self.disk_path
             self._last_update_ts[key] = now
         return dict(self._cache)
 
@@ -385,7 +402,8 @@ class MetricsSampler:
         if key == "swap":
             return SystemUsage.get_swap_usage()
         if key == "disk":
-            return SystemUsage.get_disk_usage(self.disk_path)
+            used, total, self._cache["disk_path"] = SystemUsage.get_disk_usage(self.disk_path)
+            return used, total
         if key == "battery":
             return SystemUsage.get_battery()
         if key == "gpu":

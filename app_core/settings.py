@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -98,7 +99,8 @@ def read_json(path: Path) -> Dict[str, Any]:
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError — Infinity: модуль json принимает его в файле настроек.
         number = default
     return max(low, min(high, number))
 
@@ -165,8 +167,13 @@ def graph_line_color_rgb(settings: Dict[str, Any], key: str) -> tuple[float, flo
 
 def normalize_menu_order(order: Optional[Iterable[str]]) -> list[str]:
     """Оставить только известные ключи без повторов и дописать недостающие."""
+    try:
+        keys = list(order or [])
+    except TypeError:
+        # Число или логическое значение вместо списка в испорченном или импортированном файле.
+        keys = []
     unique: list[str] = []
-    for key in order or []:
+    for key in keys:
         if key in MENU_ORDER_DEFAULT and key not in unique:
             unique.append(key)
     for key in MENU_ORDER_DEFAULT:
@@ -204,8 +211,13 @@ def default_settings() -> Dict[str, Any]:
 
 
 def normalize_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
-    settings = default_settings()
+    defaults = default_settings()
+    settings = dict(defaults)
     settings.update(raw or {})
+    # Флажки — только true/false: строка "false" из правленого вручную файла была бы истиной.
+    for key, default in defaults.items():
+        if isinstance(default, bool) and not isinstance(settings.get(key), bool):
+            settings[key] = default
     settings['graph_history_minutes'] = sanitize_graph_history_minutes(settings.get('graph_history_minutes'))
     settings['max_log_mb'] = sanitize_log_size_mb(settings.get('max_log_mb'))
     settings['log_interval_sec'] = sanitize_log_interval(settings.get('log_interval_sec'))
@@ -217,9 +229,10 @@ def normalize_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
     if settings.get('tray_icon') not in TRAY_ICON_MODES:
         settings['tray_icon'] = 'logo'
     try:
-        settings['update_last_check'] = max(0.0, float(settings.get('update_last_check') or 0.0))
+        last_check = float(settings.get('update_last_check') or 0.0)
     except (TypeError, ValueError):
-        settings['update_last_check'] = 0.0
+        last_check = 0.0
+    settings['update_last_check'] = last_check if math.isfinite(last_check) and last_check > 0 else 0.0
     for key in ('update_latest_version', 'update_notified_version'):
         settings[key] = str(settings.get(key) or '')
     # Старые версии хранили один общий цвет 'graph_line_color'.

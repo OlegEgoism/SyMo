@@ -110,3 +110,37 @@ def test_history_keeps_battery_and_gpu_when_present():
     assert "battery" not in samples_from_snapshot(_snapshot())
     samples = samples_from_snapshot(_snapshot(battery_percent=87.0, battery_plugged=True, gpu_usage=140.0))
     assert samples["battery"][1] == 87.0 and samples["gpu"][1] == 100.0
+
+
+def test_unplugged_disk_is_reported_as_root(monkeypatch):
+    real = su.psutil.disk_usage
+
+    def disk_usage(path):
+        if path != "/":
+            raise FileNotFoundError(path)
+        return real("/")
+
+    monkeypatch.setattr(su.psutil, "disk_usage", disk_usage)
+    sampler = su.MetricsSampler()
+    sampler.disk_path = "/media/usb"
+    snapshot = sampler.snapshot(su.initial_network_state(), {}, None, None)
+    # Числа — корневого раздела, значит, и в оповещении должен быть он, а не отключённый диск.
+    assert snapshot.disk_path == "/" and snapshot.disk_total > 0
+
+    from app_core.system_info import build_system_info_text
+    assert "(/media/usb)" not in build_system_info_text("/media/usb")
+
+
+def test_nvidia_polling_recovers_after_failure(monkeypatch):
+    gpu = su.GpuUsage()
+    replies = [OSError("driver not loaded"), types.SimpleNamespace(stdout="37\n")]
+
+    def run(*_args, **_kwargs):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(su.subprocess, "run", run)
+    assert gpu._poll_nvidia_once() == gpu._NVIDIA_RETRY_SEC and gpu._value is None
+    assert gpu._poll_nvidia_once() == gpu._NVIDIA_POLL_SEC and gpu._value == 37.0

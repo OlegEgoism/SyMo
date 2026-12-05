@@ -189,6 +189,9 @@ class TelegramNotifier:
         self._bot_stop_event: Optional[threading.Event] = None
         self.power_control_ref: Optional["PowerControl"] = None
         self.app_ref: Optional["SystemTrayApp"] = None
+        # Токен помечен как лежащий в связке ключей, но не прочитался: пустое поле в
+        # настройках не должно стирать его из связки.
+        self.token_unreadable = False
         if autoload:
             self.load_config()
 
@@ -197,6 +200,8 @@ class TelegramNotifier:
                   allow_remote_power: bool = False, allow_remote_screenshot: bool = False) -> None:
         """Задать параметры в памяти, не трогая файл конфигурации."""
         self.token = (token or '').strip() or None
+        if self.token:
+            self.token_unreadable = False
         self.chat_id = str(chat_id or '').strip() or None
         self.enabled = bool(enabled)
         self.notification_interval = normalize_interval(interval)
@@ -208,8 +213,10 @@ class TelegramNotifier:
     def load_config(self) -> None:
         config = read_json(TELEGRAM_CONFIG_FILE)
         if config:
+            token = secret_store.load_secret(config, 'TELEGRAM_BOT_TOKEN', 'telegram_bot_token')
+            self.token_unreadable = secret_store.is_unreadable(config, 'TELEGRAM_BOT_TOKEN', token)
             self.configure(
-                secret_store.load_secret(config, 'TELEGRAM_BOT_TOKEN', 'telegram_bot_token') or '',
+                token or '',
                 config.get('TELEGRAM_CHAT_ID') or '',
                 config.get('enabled', False),
                 config.get('notification_interval', 3600),
@@ -233,7 +240,8 @@ class TelegramNotifier:
     def _write_config(self) -> bool:
         try:
             atomic_write_json(TELEGRAM_CONFIG_FILE, {
-                **secret_store.save_secret('TELEGRAM_BOT_TOKEN', 'telegram_bot_token', self.token),
+                **secret_store.save_secret('TELEGRAM_BOT_TOKEN', 'telegram_bot_token', self.token,
+                                           unreadable=self.token_unreadable),
                 'TELEGRAM_CHAT_ID': self.chat_id,
                 'enabled': self.enabled,
                 'notification_interval': self.notification_interval,
@@ -587,7 +595,8 @@ class TelegramNotifier:
     def _send_metric_graph(self, metric: str) -> None:
         render_result = self._render_metric_graph_to_temp(metric)
         if render_result is None:
-            self.send_message(f"❌ {tr('graph_unavailable')}. " + "|".join(GRAPH_COMMANDS))
+            # Например, счётчик клавиш выключен или GPU не опрашивается: точек нет.
+            self.send_message(f"❌ {tr('graph_unavailable')}. {tr('unknown_command_help')}")
             return
         path, caption = render_result
         try:
@@ -627,6 +636,8 @@ class TelegramNotifier:
         try:
             response = requests.get(self._api_url("getUpdates"), params={'offset': -1, 'timeout': 0}, timeout=10)
             if response.status_code != 200:
+                # Например, 401 — неверный токен: бот так и не начнёт работу, причина нужна в журнале.
+                logger.warning("Не удалось пропустить старые обновления Telegram: HTTP %s", response.status_code)
                 return None
             data = response.json()
             if not data.get('ok'):
@@ -653,7 +664,16 @@ class TelegramNotifier:
         # старое значение могло бы оказаться больше новых update_id, и все команды
         # молча отбрасывались бы.
         started_at = time.time()
-        last_update_id = self._skip_pending_updates() or 0
+        # Пока накопившиеся обновления не пропущены, опрос не начинается: иначе нажатия
+        # кнопок, сделанные до запуска SyMo, выполнились бы (у них нет даты, как у сообщений).
+        last_update_id = self._skip_pending_updates()
+        retry_delay = 1.0
+        while last_update_id is None and not stop_event.is_set() and self.enabled and self.token:
+            stop_event.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, 30.0)
+            last_update_id = self._skip_pending_updates()
+        if last_update_id is None:
+            return
         slow_jobs: Queue[Optional[Callable[[], None]]] = Queue(maxsize=self._MAX_PENDING_SLOW_COMMANDS)
         replies: Queue[Optional[Callable[[], None]]] = Queue(maxsize=self._MAX_PENDING_REPLIES)
         threading.Thread(target=self._run_jobs, args=(slow_jobs,), name="telegram-media", daemon=True).start()
@@ -840,7 +860,8 @@ class TelegramNotifier:
                 reply(tr('bot_command_disabled'))
                 return
             run.submit_slow(self._send_screenshot)
-        elif command == '/help':
+        elif command in ('/help', '/start'):
+            # /start Telegram отправляет сам, когда бота открывают впервые.
             reply(self._help_text(), buttons=self.status_buttons())
         elif command in GRAPH_COMMANDS:
             metric = GRAPH_COMMANDS[command]

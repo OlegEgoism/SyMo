@@ -70,10 +70,22 @@ def load_secret(config: dict, file_key: str, secret_key: str) -> Optional[str]:
     return config.get(file_key) or None
 
 
-def save_secret(file_key: str, secret_key: str, value: Optional[str]) -> dict:
+def is_unreadable(config: dict, file_key: str, value: Optional[str]) -> bool:
+    """Значение помечено как лежащее в связке ключей, но прочитать его не удалось."""
+    return bool(config.get(f"{file_key}_in_keyring")) and not value
+
+
+def save_secret(file_key: str, secret_key: str, value: Optional[str], *, unreadable: bool = False) -> dict:
     """Поля для файла конфигурации: пометка «в связке ключей» или само значение,
-    если связки нет."""
+    если связки нет.
+
+    ``unreadable`` — значение не прочиталось из связки (она заперта или недоступна), и
+    поле настроек пустое поэтому, а не потому, что его стёрли. Тогда значение в связке
+    не трогаем: после разблокировки оно снова найдётся.
+    """
     if not value:
+        if unreadable:
+            return {file_key: None, f"{file_key}_in_keyring": True}
         clear(secret_key)
         return {file_key: None}
     if store(secret_key, value):

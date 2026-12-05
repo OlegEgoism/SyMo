@@ -77,3 +77,35 @@ def test_keyboard_counter_is_opt_in(monkeypatch):
     counters = InputCounters()
     counters.sync(normalize_settings({}))
     assert started == ["mouse"] and counters.keyboard_listener is None
+
+
+def test_message_over_settings_accepts_clicks():
+    from gi.repository import Gtk
+    from app_core.dialogs import SettingsDialog
+    from app_core.ui import show_message
+
+    settings = SettingsDialog(None, normalize_settings({}))
+    settings.show()
+    message = show_message("Error", "Please enter the bot token and chat ID", settings)
+    try:
+        ok_button = message.get_widget_for_response(Gtk.ResponseType.OK)
+        # GTK отдаёт клики только окну, захватившему ввод (модальному), и его потомкам.
+        grab = Gtk.grab_get_current()
+        assert grab is None or ok_button.is_ancestor(grab)
+    finally:
+        message.destroy()
+        settings.destroy()
+
+
+def test_malformed_values_do_not_break_startup(tmp_path):
+    from app_core.settings import load_settings
+    path = tmp_path / "settings.json"
+    # Infinity модуль json принимает; такой файл раньше не давал SyMo запуститься.
+    path.write_text('{"menu_order": 5, "max_log_mb": Infinity, "graph_history_minutes": -Infinity, '
+                    '"update_last_check": Infinity, "cpu": "false", "logging_enabled": 1}')
+    settings = load_settings(path)
+    assert settings["menu_order"] == normalize_settings({})["menu_order"]
+    assert settings["max_log_mb"] == 5 and settings["graph_history_minutes"] == 5
+    assert settings["update_last_check"] == 0.0
+    assert settings["cpu"] is True and settings["logging_enabled"] is True
+    assert normalize_settings({"menu_order": True})["menu_order"] == settings["menu_order"]
