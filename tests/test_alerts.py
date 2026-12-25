@@ -1,6 +1,7 @@
 import time
 
 from app_core.alerts import HOLD_SEC, REPEAT_SEC, AlertMonitor
+from app_core.settings import normalize_settings
 from app_core.system_usage import MetricsSnapshot
 
 SETTINGS = {'alert_cpu_temp_c': 90, 'alert_ram_percent': 95, 'alert_disk_percent': 0}
@@ -46,3 +47,16 @@ def test_no_sensor_means_no_alert():
     monitor = AlertMonitor()
     assert monitor.check(_snapshot(temp=None), SETTINGS, 0) == []
     assert monitor.check(_snapshot(temp=None), SETTINGS, HOLD_SEC) == []
+
+
+def test_switch_turns_all_alerts_off_and_keeps_thresholds():
+    monitor = AlertMonitor()
+    off = normalize_settings({**SETTINGS, "alerts_enabled": False})
+    assert off["alert_cpu_temp_c"] == SETTINGS["alert_cpu_temp_c"]
+    assert monitor.check(_snapshot(temp=99, ram=99), off, 0) == []
+    assert monitor.check(_snapshot(temp=99, ram=99), off, HOLD_SEC) == []
+    # После включения отсчёт начинается заново.
+    on = normalize_settings(SETTINGS)
+    assert on["alerts_enabled"] is True
+    assert monitor.check(_snapshot(temp=99), on, HOLD_SEC + 1) == []
+    assert len(monitor.check(_snapshot(temp=99), on, 2 * HOLD_SEC + 1)) == 1

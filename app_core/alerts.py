@@ -52,10 +52,12 @@ class AlertMonitor:
     _above_since: Dict[str, float] = field(default_factory=dict)
 
     def check(self, snapshot: MetricsSnapshot, settings: dict, now: float) -> list[str]:
-        """Сообщения для отправки сейчас. Порог 0 — оповещение выключено."""
+        """Сообщения для отправки сейчас. Порог 0 — оповещение выключено; alerts_enabled
+        выключает все сразу, не меняя порогов."""
+        enabled = settings.get('alerts_enabled', True)
         messages = []
         for rule in RULES:
-            threshold = int(settings.get(rule.setting_key) or 0)
+            threshold = int(settings.get(rule.setting_key) or 0) if enabled else 0
             value = rule.value(snapshot)
             if threshold <= 0 or value is None or value < threshold - HYSTERESIS:
                 self._active[rule.setting_key] = False
