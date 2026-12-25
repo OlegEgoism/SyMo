@@ -5,7 +5,7 @@ import logging
 import threading
 from typing import Callable, Dict, Optional
 
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gdk, GLib, GObject, Gtk
 
 from . import autostart
 from .constants import (
@@ -509,6 +509,9 @@ class SettingsDialog(Gtk.Dialog):
 
         alerts_card, alerts_content = card(tr('alerts_section'))
         notification_content.add(alerts_card)
+        self.alerts_enable_check = Gtk.CheckButton(label=tr('alerts_enable'))
+        self.alerts_enable_check.set_active(bool(self.visibility_settings.get('alerts_enabled', True)))
+        alerts_content.add(self.alerts_enable_check)
         alerts_info = Gtk.Label(label=tr('alerts_info'))
         alerts_info.set_xalign(0)
         alerts_info.set_line_wrap(True)
@@ -522,6 +525,8 @@ class SettingsDialog(Gtk.Dialog):
             spin.set_width_chars(8)
             self.alert_spins[key] = spin
             labeled_row(alerts_content, tr(label_key), spin)
+            # Пороги при выключении сохраняются, но менять их незачем.
+            self.alerts_enable_check.bind_property('active', spin, 'sensitive', GObject.BindingFlags.SYNC_CREATE)
 
         self._prefill_configs()
         self.show_all()

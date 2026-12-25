@@ -210,6 +210,7 @@ def default_settings() -> Dict[str, Any]:
         # Предупреждать при запуске, что в GNOME нет поддержки значков в трее.
         'warn_missing_tray': True,
     }
+    settings['alerts_enabled'] = True
     settings.update(ALERT_DEFAULTS)
     for key in POLL_INTERVAL_SETTING_KEYS:
         settings[key] = POLL_INTERVAL_DEFAULT_SEC
@@ -233,6 +234,7 @@ def normalize_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
     for key in ALERT_DEFAULTS:
         settings[key] = sanitize_alert_threshold(key, settings.get(key))
     settings['check_updates'] = bool(settings.get('check_updates'))
+    settings['alerts_enabled'] = bool(settings.get('alerts_enabled'))
     if settings.get('tray_icon') not in TRAY_ICON_MODES:
         settings['tray_icon'] = 'logo'
     try:

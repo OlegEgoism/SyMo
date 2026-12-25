@@ -456,6 +456,7 @@ class SystemTrayApp:
         vs['ping_host'] = sanitize_ping_host(dialog.ping_host_entry.get_text())
         vs['disk_path'] = sanitize_disk_path(dialog.disk_combo.get_active_id())
         self.metrics_sampler.disk_path = vs['disk_path']
+        vs['alerts_enabled'] = dialog.alerts_enable_check.get_active()
         for key, spin in dialog.alert_spins.items():
             vs[key] = sanitize_alert_threshold(key, spin.get_value_as_int())
         self._set_graph_history_window(dialog.get_graph_history_minutes())
