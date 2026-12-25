@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SyMo apt repository</title>
+<h1>SyMo apt repository</h1>
+<pre>
+sudo curl -fsSLo /usr/share/keyrings/symo.gpg https://olegegoism.github.io/SyMo/symo.gpg
+echo "deb [signed-by=/usr/share/keyrings/symo.gpg] https://olegegoism.github.io/SyMo ./" | sudo tee /etc/apt/sources.list.d/symo.list
+sudo apt update && sudo apt install symo
+</pre>
+<p><a href="https://github.com/OlegEgoism/SyMo">github.com/OlegEgoism/SyMo</a></p>

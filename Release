@@ -1,0 +1,11 @@
+Origin: SyMo
+Label: SyMo
+Suite: stable
+Description: SyMo system monitor
+Date: Fri, 25 Dec 2026 17:30:34 +0000
+MD5Sum:
+ 9d5593433ddaa0acf903a77212a01e08 1536 Packages
+ 4a38bce6b5446e8edb978d2e8e37a78d 680 Packages.gz
+SHA256:
+ efe645d332cc3c56b57f77fbdfb1cdaf5c095a38dc667c2b0c82a234f538193e 1536 Packages
+ 336d212650a648c15a39cd363258f1067d029d80cf78c23de4ef36816158c1df 680 Packages.gz
